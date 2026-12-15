@@ -1,0 +1,16 @@
+name: goodvoice_flutter_example
+description: Example Flutter app demonstrating GoodVoice voice chat.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  goodvoice_flutter:
+    path: ../
+
+flutter:
+  uses-material-design: true

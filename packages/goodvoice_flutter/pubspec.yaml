@@ -1,0 +1,23 @@
+name: goodvoice_flutter
+description: Low-latency, multi-protocol (UDP, TCP, WebSocket) Opus voice chat package for Flutter with adaptive jitter buffer, PLC, adaptive VAD, and real-time diagnostics.
+version: 1.0.0
+homepage: https://github.com/toop1382/good-voice
+repository: https://github.com/toop1382/good-voice
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_opus: ^1.0.4
+  flutter_pcm_sound: ^3.2.0
+  permission_handler: ^11.3.1
+  record: ^5.2.0
+
+dev_dependencies:
+  flutter_lints: ^4.0.0
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.0

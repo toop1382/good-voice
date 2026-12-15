@@ -53,14 +53,37 @@ A production-grade, cross-platform (Windows + Android + macOS + iOS) voice chat 
 
 ---
 
+## Documentation
+
+| Guide | Description |
+|-------|-------------|
+| [Unity UPM Package README](Client/Assets/com.goodvoice.voicechat/README.md) | UPM Git install, Inspector reference, C# events/API, weak-network tuning & troubleshooting |
+| [Unity Integration Guide](ClientIntegrationGuide.md) | Step-by-step Unity scene setup, runtime methods, presence events & cross-play notes |
+| [Flutter Package README](packages/goodvoice_flutter/README.md) | `pubspec.yaml` Git install, Android/iOS/macOS permissions, widget example, full Dart API & tests |
+| [Rust Server README](Server/README.md) | Building, running, ports (`50005`/`50006`/`50007`/`5000`), and dashboard configuration |
+
+---
+
 ## Quick Start
 
-### 0. Install Unity Client via UPM (Git URL)
+### 0. Install Clients
+
+**Unity (UPM Git URL):**
 In Unity: **Window → Package Manager → + → Add package from git URL...**
 ```
 https://github.com/toop1382/good-voice.git?path=/Client/Assets/com.goodvoice.voicechat
 ```
 Then use **Tools → GoodVoice → Setup Voice Chat** in your scene.
+
+**Flutter (`pubspec.yaml` Git dependency):**
+```yaml
+dependencies:
+  goodvoice_flutter:
+    git:
+      url: https://github.com/toop1382/good-voice.git
+      path: packages/goodvoice_flutter
+      ref: master
+```
 
 ### 1. Run the Server
 **Option A — One-Click (Windows):**
