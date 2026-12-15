@@ -58,6 +58,7 @@ class GoodVoiceClient {
   final _userJoinedCtrl = StreamController<UserJoinedEvent>.broadcast();
   final _userLeftCtrl = StreamController<int>.broadcast();
   final _diagnosticsCtrl = StreamController<DiagnosticsSnapshot>.broadcast();
+  final _errorCtrl = StreamController<Object>.broadcast();
 
   GoodVoiceClient({
     required this.host,
@@ -96,8 +97,12 @@ class GoodVoiceClient {
   Stream<UserJoinedEvent> get onUserJoined => _userJoinedCtrl.stream;
   Stream<int> get onUserLeft => _userLeftCtrl.stream;
   Stream<DiagnosticsSnapshot> get onDiagnostics => _diagnosticsCtrl.stream;
+  Stream<Object> get onError => _errorCtrl.stream;
 
-  void setMuted(bool muted) => _isMuted = muted;
+  void setMuted(bool muted) {
+    _isMuted = muted;
+    if (muted) _vad?.reset();
+  }
 
   void setEchoSelf(bool enabled) {
     echoSelf = enabled;
@@ -210,7 +215,12 @@ class GoodVoiceClient {
         channels: channels,
         frameSizeInSamples: frameSizeInSamples,
       );
-      _captureSub = stream.listen(_onMicFrameCaptured);
+      _captureSub = stream.listen(
+        _onMicFrameCaptured,
+        onError: (Object err, StackTrace _) {
+          if (!_errorCtrl.isClosed) _errorCtrl.add(err);
+        },
+      );
     }
   }
 
@@ -373,5 +383,6 @@ class GoodVoiceClient {
     await _userJoinedCtrl.close();
     await _userLeftCtrl.close();
     await _diagnosticsCtrl.close();
+    await _errorCtrl.close();
   }
 }

@@ -193,4 +193,76 @@ void main() {
       });
     }
   });
+
+  group('GoodVoiceClient error & mute handling', () {
+    test('setMuted(true) resets VAD and capture errors route to onError', () async {
+      final server = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      // Respond to UDP handshake packet with handshakeAck
+      server.listen((event) {
+        if (event == RawSocketEvent.read) {
+          final dg = server.receive();
+          if (dg == null || dg.data.length < VoicePacketHeader.headerSize) return;
+          final hdr = tryDeserializeHeader(dg.data);
+          if (hdr != null && hdr.packetType == PacketType.handshake) {
+            final ack = buildPacket(
+              packetType: PacketType.handshake,
+              roomId: 0,
+              clientId: hdr.clientId == 0 ? 77 : hdr.clientId,
+              sequenceNumber: 0,
+              sendTimestamp: hdr.sendTimestamp,
+              payload: Uint8List(0),
+            );
+            server.send(ack, dg.address, dg.port);
+          }
+        }
+      });
+
+      final fakeCapture = _FailingCapture();
+      final client = GoodVoiceClient(
+        host: '127.0.0.1',
+        port: server.port,
+        protocol: VoiceProtocol.udp,
+        enableVad: true,
+        autoReconnect: false,
+        capture: fakeCapture,
+      );
+
+      final errors = <Object>[];
+      client.onError.listen(errors.add);
+
+      expect(await client.connect(), isTrue);
+      client.setMuted(true);
+      expect(client.isMuted, isTrue);
+      expect(client.isVadSpeaking, isFalse);
+
+      fakeCapture.emitError(StateError('Microphone permission denied'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(errors, hasLength(1));
+      expect(errors.first, isA<StateError>());
+
+      await client.dispose();
+    });
+  });
+}
+
+class _FailingCapture implements PcmAudioCapture {
+  final _ctrl = StreamController<Int16List>.broadcast();
+
+  @override
+  Stream<Int16List> start({
+    required int sampleRate,
+    required int channels,
+    required int frameSizeInSamples,
+  }) =>
+      _ctrl.stream;
+
+  void emitError(Object error) => _ctrl.addError(error);
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() => _ctrl.close();
 }

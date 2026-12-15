@@ -27,7 +27,9 @@ class _FlutterOpusEncoder implements VoiceCodecEncoder {
           sampleRate: sampleRate,
           channels: channels,
           application: FlutterOpusCodecFactory.opusApplicationVoip,
-        );
+        ) {
+    _encoder?.setBitrate(_bitrate);
+  }
 
   @override
   int get bitrate => _bitrate;
@@ -35,6 +37,7 @@ class _FlutterOpusEncoder implements VoiceCodecEncoder {
   @override
   set bitrate(int value) {
     _bitrate = value;
+    _encoder?.setBitrate(value);
   }
 
   @override
@@ -50,9 +53,11 @@ class _FlutterOpusEncoder implements VoiceCodecEncoder {
 
 class _FlutterOpusDecoder implements VoiceCodecDecoder {
   final OpusDecoder? _decoder;
+  final int _channels;
 
   _FlutterOpusDecoder({required int sampleRate, required int channels})
-      : _decoder = OpusDecoder.create(
+      : _channels = channels,
+        _decoder = OpusDecoder.create(
           sampleRate: sampleRate,
           channels: channels,
         );
@@ -60,9 +65,14 @@ class _FlutterOpusDecoder implements VoiceCodecDecoder {
   @override
   Int16List? decode(Uint8List? opusData, int frameSizeInSamples, {bool fec = false}) {
     if (opusData == null) {
-      return Int16List(frameSizeInSamples);
+      return Int16List(frameSizeInSamples * _channels);
     }
-    return _decoder?.decode(opusData, frameSizeInSamples);
+    final Uint8List? pcmBytes = _decoder?.decode(opusData, frameSizeInSamples);
+    if (pcmBytes == null || pcmBytes.length < 2) {
+      return null;
+    }
+    final aligned = Uint8List.fromList(pcmBytes);
+    return aligned.buffer.asInt16List(0, aligned.length ~/ 2);
   }
 
   @override

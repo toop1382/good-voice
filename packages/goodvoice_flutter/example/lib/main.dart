@@ -34,8 +34,12 @@ class _VoiceTestPageState extends State<VoiceTestPage> {
       echoSelf: _echoSelf,
     );
     _client = c;
-    _stateSub = c.onStateChanged.listen((s) => setState(() => _state = s));
-    _diagSub = c.onDiagnostics.listen((d) => setState(() => _diag = d));
+    _stateSub = c.onStateChanged.listen((s) {
+      if (mounted) setState(() => _state = s);
+    });
+    _diagSub = c.onDiagnostics.listen((d) {
+      if (mounted) setState(() => _diag = d);
+    });
 
     final ok = await c.connect(metadata: '{"platform":"flutter"}');
     if (ok) {
