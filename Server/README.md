@@ -1,6 +1,6 @@
-# GoodVoice Rust Server (`ServerRust`)
+# GoodVoice Rust Server (`Server`)
 
-An ultra-low-latency, low-memory Rust implementation of the GoodVoice multi-protocol voice chat server (100% wire-compatible with the Unity client and .NET test suite).
+An ultra-low-latency, low-memory Rust implementation of the GoodVoice multi-protocol voice chat server (100% wire-compatible with both the Unity `com.goodvoice.voicechat` and Flutter `goodvoice_flutter` clients).
 
 ## Features
 - **Zero-copy broadcast** using `bytes::Bytes` reference counting across UDP, TCP, and WebSocket.
@@ -11,13 +11,13 @@ An ultra-low-latency, low-memory Rust implementation of the GoodVoice multi-prot
 
 ## Run with Docker
 ```bash
-docker build -t goodvoice-rust-server -f ServerRust/Dockerfile ServerRust
+docker build -t goodvoice-rust-server -f Server/Dockerfile Server
 docker run --rm -p 50005:50005/udp -p 50006:50006 -p 50007:50007 -p 5000:5000 goodvoice-rust-server
 ```
 
 ## Build Locally (requires Rust 1.80+)
 ```bash
-cd ServerRust
+cd Server
 cargo build --release
 ./target/release/goodvoice-server --udp-port 50005 --tcp-port 50006 --ws-port 50007 --dashboard-port 5000
 ```

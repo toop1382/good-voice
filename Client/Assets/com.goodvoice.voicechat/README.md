@@ -36,7 +36,7 @@ Low-latency, Opus-compressed, multi-transport (**UDP**, **TCP**, **WebSocket**) 
    ```
 
 > [!NOTE]
-> `com.goodvoice.voicechat` includes pre-configured managed Opus bindings (`OpusDotNet`) and asmdefs, so no external NuGet setup is required.
+> **No manual Opus or CMake compilation is required.** Precompiled native Opus binaries are already bundled inside `Plugins/` (`UnityOpus.dll` for Windows x64, `unityopus.aar` + `audioinaec.aar` for Android, and `UnityOpus.bundle` for macOS). Just install the UPM package and press Play.
 
 ---
 
