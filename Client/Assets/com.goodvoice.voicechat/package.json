@@ -1,11 +1,23 @@
 {
   "name": "com.goodvoice.voicechat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "GoodVoice Chat",
-  "description": "A low-latency, multi-protocol voice chat package for Unity with state-of-the-art diagnostics.",
+  "description": "Low-latency, multi-protocol (UDP, TCP, WebSocket) Opus voice chat package for Unity with adaptive jitter buffer, PLC, VAD, and real-time diagnostics.",
   "unity": "2021.3",
+  "license": "MIT",
+  "keywords": [
+    "voice",
+    "voip",
+    "opus",
+    "audio",
+    "multiplayer",
+    "udp",
+    "websocket"
+  ],
+  "documentationUrl": "https://github.com/toop1382/good-voice#readme",
   "author": {
-    "name": "GoodVoice"
+    "name": "GoodVoice",
+    "url": "https://github.com/toop1382/good-voice"
   },
   "dependencies": {}
 }

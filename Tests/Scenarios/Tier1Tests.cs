@@ -161,7 +161,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_1_1_JoinRoom_Success()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(10101, _fixture.ServerEndPoint);
         var (handshakeSuccess, joinSuccess) = await PerformHandshakeAndJoinAsync(client, 20101);
         Assert.True(handshakeSuccess, "Handshake failed.");
@@ -171,7 +171,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_1_2_LeaveRoom_Success()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10102, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10103, _fixture.ServerEndPoint);
 
@@ -200,7 +200,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_1_3_ReJoinSameRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(10104, _fixture.ServerEndPoint);
         var (hs1, join1) = await PerformHandshakeAndJoinAsync(client, 20103);
         Assert.True(hs1 && join1);
@@ -217,7 +217,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_1_4_SwitchRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10105, _fixture.ServerEndPoint);
         using var clientA = new RawTestClient(10106, _fixture.ServerEndPoint);
         using var clientB = new RawTestClient(10107, _fixture.ServerEndPoint);
@@ -249,7 +249,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_1_5_MultipleClientsJoinRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         var clients = new List<RawTestClient>();
         int roomId = 20106;
 
@@ -282,7 +282,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_2_1_SingleBroadcaster_SingleReceiver()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10120, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10121, _fixture.ServerEndPoint);
 
@@ -299,7 +299,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_2_2_SingleBroadcaster_MultipleReceivers()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(10122, _fixture.ServerEndPoint);
         using var receiver1 = new RawTestClient(10123, _fixture.ServerEndPoint);
         using var receiver2 = new RawTestClient(10124, _fixture.ServerEndPoint);
@@ -319,7 +319,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_2_3_Broadcaster_DoesNotReceiveOwnPackets()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10125, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10126, _fixture.ServerEndPoint);
 
@@ -340,7 +340,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_2_4_AudioPackets_NotBroadcastToOtherRooms()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10127, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10128, _fixture.ServerEndPoint);
 
@@ -356,7 +356,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_2_5_BroadcastStops_WhenSenderLeavesRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(10129, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(10130, _fixture.ServerEndPoint);
 
@@ -381,7 +381,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_3_1_ValidHandshakePacketStructure()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(10140, _fixture.ServerEndPoint);
         var handshake = CreatePacket(1, 0, client.ClientId, 0, 9876543210L);
         var response = await client.SendAndReceiveAsync(handshake);
@@ -399,7 +399,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_3_2_ValidRoomJoinPacketStructure()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(10141, _fixture.ServerEndPoint);
         var handshake = CreatePacket(1, 0, client.ClientId, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         await client.SendAndReceiveAsync(handshake);
@@ -421,7 +421,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_3_3_ValidAudioPacketStructure()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10142, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10143, _fixture.ServerEndPoint);
 
@@ -449,7 +449,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_3_4_ServerResponseContainsCorrectClientId()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         int targetClientId = 55443;
         using var client = new RawTestClient(targetClientId, _fixture.ServerEndPoint);
 
@@ -467,7 +467,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_3_5_PacketParsingOfMinimumPayloadLength()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10144, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10145, _fixture.ServerEndPoint);
 
@@ -492,7 +492,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_4_1_EchoTestToMeasureRTT()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new MockClient(10150, _fixture.ServerEndPoint);
         
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -507,7 +507,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_4_2_SequenceNumberIncrementsMonotonically()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10151, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10152, _fixture.ServerEndPoint);
 
@@ -534,7 +534,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_4_3_TimestampInAudioPacketCorrespondsToSendTime()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10153, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10154, _fixture.ServerEndPoint);
 
@@ -576,7 +576,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_4_5_PacketLossReportingUnderSimulatedDrop()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new MockClient(10160, _fixture.ServerEndPoint);
         using var receiver = new MockClient(10161, _fixture.ServerEndPoint);
 
@@ -613,7 +613,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_5_1_TenClientsJoinRoomSimultaneously()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         int clientCount = 10;
         int roomId = 20150;
         var clients = new List<RawTestClient>();
@@ -639,7 +639,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_5_2_ClientDisconnectsAbruptly()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10210, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10211, _fixture.ServerEndPoint);
 
@@ -666,7 +666,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_5_3_ServerRemainsResponsiveAfterClientLeaves()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(10220, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(10221, _fixture.ServerEndPoint);
 
@@ -684,7 +684,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_5_4_MessageBroadcastToTenClientsInSameRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         int clientCount = 11; // 1 sender, 10 receivers
         int roomId = 20153;
         var clients = new List<RawTestClient>();
@@ -720,7 +720,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T1_5_5_SimultaneousJoinOfDifferentRooms()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         var clients = new List<RawTestClient>();
         var joinTasks = new List<Task<(bool, bool)>>();
 

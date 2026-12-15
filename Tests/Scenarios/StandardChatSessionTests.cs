@@ -18,7 +18,7 @@ public class StandardChatSessionTests : IClassFixture<ServerFixture>
     public async Task TwoClients_InSameRoom_ShouldBroadcastAudioSuccessfully()
     {
         // Skip if server process failed to start (e.g. server project not yet implemented)
-        if (_fixture.ServerProcess == null)
+        if (!_fixture.IsServerRunning)
         {
             return;
         }

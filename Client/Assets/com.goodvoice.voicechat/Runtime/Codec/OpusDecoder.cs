@@ -39,10 +39,10 @@ namespace Client.Codec
             float[] pcm,
             int decodeFec = 0)
         {
-            return Decode(data, dataLength, pcm, pcm.Length / (int)channels, decodeFec);
+            return DecodeFrame(data, dataLength, pcm, pcm.Length / (int)channels, decodeFec);
         }
 
-        public int Decode(
+        public int DecodeFrame(
             byte[] data,
             int dataLength,
             float[] pcm,

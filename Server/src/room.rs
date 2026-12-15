@@ -1,0 +1,382 @@
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use bytes::{BufMut, Bytes, BytesMut};
+use dashmap::DashMap;
+use tokio::sync::watch;
+
+use crate::channel::SendChannel;
+use crate::protocol::{
+    now_unix_ms, serialize_header, VoicePacketHeader, HEADER_SIZE, PKT_USER_JOINED, PKT_USER_LEFT,
+};
+
+pub struct ClientSession {
+    pub client_id: i32,
+    pub endpoint: RwLock<SocketAddr>,
+    pub room_id: AtomicI32,
+    pub last_activity_ms: AtomicI64,
+    pub send_channel: RwLock<Arc<SendChannel>>,
+    pub metadata: RwLock<String>,
+    pub op_lock: Mutex<()>,
+}
+
+impl ClientSession {
+    pub fn new(client_id: i32, endpoint: SocketAddr, channel: Arc<SendChannel>) -> Self {
+        Self {
+            client_id,
+            endpoint: RwLock::new(endpoint),
+            room_id: AtomicI32::new(0),
+            last_activity_ms: AtomicI64::new(now_unix_ms()),
+            send_channel: RwLock::new(channel),
+            metadata: RwLock::new(String::new()),
+            op_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn get_endpoint(&self) -> SocketAddr {
+        *self.endpoint.read().unwrap()
+    }
+
+    pub fn get_channel(&self) -> Arc<SendChannel> {
+        Arc::clone(&self.send_channel.read().unwrap())
+    }
+
+    pub fn get_metadata(&self) -> String {
+        self.metadata.read().unwrap().clone()
+    }
+
+    pub fn set_metadata(&self, meta: String) {
+        *self.metadata.write().unwrap() = meta;
+    }
+
+    pub fn touch(&self) {
+        self.last_activity_ms.store(now_unix_ms(), Ordering::Release);
+    }
+}
+
+pub struct VoiceRoom {
+    pub room_id: i32,
+    pub clients: DashMap<i32, Arc<ClientSession>>,
+}
+
+impl VoiceRoom {
+    pub fn new(room_id: i32) -> Self {
+        Self {
+            room_id,
+            clients: DashMap::new(),
+        }
+    }
+
+    pub fn client_count(&self) -> usize {
+        self.clients.len()
+    }
+
+    #[inline]
+    pub fn broadcast(&self, packet: Bytes, sender_client_id: i32) {
+        self.broadcast_with_echo(packet, sender_client_id, false);
+    }
+
+    #[inline]
+    pub fn broadcast_with_echo(&self, packet: Bytes, sender_client_id: i32, echo_self: bool) {
+        for entry in self.clients.iter() {
+            let client = entry.value();
+            if !echo_self && client.client_id == sender_client_id {
+                continue;
+            }
+            let ch = client.get_channel();
+            if ch.is_alive() {
+                ch.send(packet.clone());
+            }
+        }
+    }
+
+    pub fn broadcast_user_joined(&self, joined: &ClientSession) {
+        let meta = joined.get_metadata();
+        let meta_bytes = meta.as_bytes();
+        let mut buf = BytesMut::with_capacity(HEADER_SIZE + meta_bytes.len());
+        buf.resize(HEADER_SIZE, 0);
+
+        let header = VoicePacketHeader {
+            packet_type: PKT_USER_JOINED,
+            room_id: self.room_id,
+            client_id: joined.client_id,
+            sequence_number: 0,
+            send_timestamp: now_unix_ms(),
+            payload_length: meta_bytes.len() as i32,
+        };
+        serialize_header(&header, &mut buf[..HEADER_SIZE]);
+        buf.put_slice(meta_bytes);
+        self.broadcast(buf.freeze(), joined.client_id);
+    }
+
+    pub fn broadcast_user_left(&self, client_id: i32) {
+        let mut buf = BytesMut::with_capacity(HEADER_SIZE);
+        buf.resize(HEADER_SIZE, 0);
+        let header = VoicePacketHeader {
+            packet_type: PKT_USER_LEFT,
+            room_id: self.room_id,
+            client_id,
+            sequence_number: 0,
+            send_timestamp: now_unix_ms(),
+            payload_length: 0,
+        };
+        serialize_header(&header, &mut buf[..HEADER_SIZE]);
+        self.broadcast(buf.freeze(), client_id);
+    }
+
+    pub fn send_existing_users_to(&self, new_client: &ClientSession) {
+        let ch = new_client.get_channel();
+        if !ch.is_alive() {
+            return;
+        }
+        let now = now_unix_ms();
+        for entry in self.clients.iter() {
+            let existing = entry.value();
+            if existing.client_id == new_client.client_id {
+                continue;
+            }
+            let meta = existing.get_metadata();
+            let meta_bytes = meta.as_bytes();
+            let mut buf = BytesMut::with_capacity(HEADER_SIZE + meta_bytes.len());
+            buf.resize(HEADER_SIZE, 0);
+            let header = VoicePacketHeader {
+                packet_type: PKT_USER_JOINED,
+                room_id: self.room_id,
+                client_id: existing.client_id,
+                sequence_number: 0,
+                send_timestamp: now,
+                payload_length: meta_bytes.len() as i32,
+            };
+            serialize_header(&header, &mut buf[..HEADER_SIZE]);
+            buf.put_slice(meta_bytes);
+            ch.send(buf.freeze());
+        }
+    }
+}
+
+pub struct RoomManager {
+    pub rooms: DashMap<i32, Arc<VoiceRoom>>,
+    pub sessions: DashMap<i32, Arc<ClientSession>>,
+    pub endpoint_sessions: DashMap<SocketAddr, Arc<ClientSession>>,
+    pub echo_self: AtomicBool,
+    next_client_id: AtomicI32,
+}
+
+impl RoomManager {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            rooms: DashMap::new(),
+            sessions: DashMap::new(),
+            endpoint_sessions: DashMap::new(),
+            echo_self: AtomicBool::new(false),
+            next_client_id: AtomicI32::new(100_000),
+        })
+    }
+
+    pub fn generate_unique_client_id(&self) -> i32 {
+        loop {
+            let id = self.next_client_id.fetch_add(1, Ordering::Relaxed) + 1;
+            if id > 0 && !self.sessions.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub fn get_or_create_room(&self, room_id: i32) -> Arc<VoiceRoom> {
+        self.rooms
+            .entry(room_id)
+            .or_insert_with(|| Arc::new(VoiceRoom::new(room_id)))
+            .value()
+            .clone()
+    }
+
+    pub fn get_room(&self, room_id: i32) -> Option<Arc<VoiceRoom>> {
+        self.rooms.get(&room_id).map(|r| Arc::clone(r.value()))
+    }
+
+    pub fn get_session(&self, client_id: i32) -> Option<Arc<ClientSession>> {
+        self.sessions.get(&client_id).map(|s| Arc::clone(s.value()))
+    }
+
+    pub fn get_session_by_endpoint(&self, ep: &SocketAddr) -> Option<Arc<ClientSession>> {
+        self.endpoint_sessions.get(ep).map(|s| Arc::clone(s.value()))
+    }
+
+    pub fn register_client(
+        &self,
+        client_id: i32,
+        endpoint: SocketAddr,
+        channel: Arc<SendChannel>,
+    ) -> Arc<ClientSession> {
+        if let Some(existing) = self.get_session(client_id) {
+            {
+                let _guard = existing.op_lock.lock().unwrap();
+                let old_ep = existing.get_endpoint();
+                if old_ep != endpoint {
+                    *existing.endpoint.write().unwrap() = endpoint;
+                    self.endpoint_sessions
+                        .remove_if(&old_ep, |_, s| Arc::ptr_eq(s, &existing));
+                    self.endpoint_sessions.insert(endpoint, Arc::clone(&existing));
+                }
+                let mut ch_guard = existing.send_channel.write().unwrap();
+                if !Arc::ptr_eq(&ch_guard, &channel) {
+                    ch_guard.close();
+                    *ch_guard = channel;
+                }
+                existing.touch();
+            }
+            return existing;
+        }
+
+        let session = Arc::new(ClientSession::new(client_id, endpoint, channel.clone()));
+        match self.sessions.entry(client_id) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => {
+                drop(entry);
+                return self.register_client(client_id, endpoint, channel);
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(Arc::clone(&session));
+            }
+        }
+        self.endpoint_sessions.insert(endpoint, Arc::clone(&session));
+        session
+    }
+
+    pub fn join_room(&self, client_id: i32, room_id: i32) -> (bool, Option<Arc<VoiceRoom>>) {
+        let Some(session) = self.get_session(client_id) else {
+            return (false, None);
+        };
+        let _guard = session.op_lock.lock().unwrap();
+
+        if session.room_id.load(Ordering::Acquire) != 0 {
+            self.leave_room_locked(&session);
+        }
+
+        if room_id == 0 {
+            return (true, None);
+        }
+
+        let room = self.get_or_create_room(room_id);
+        room.clients.insert(client_id, Arc::clone(&session));
+        session.room_id.store(room_id, Ordering::Release);
+        (true, Some(room))
+    }
+
+    fn leave_room_locked(&self, session: &ClientSession) -> bool {
+        let current_room_id = session.room_id.load(Ordering::Acquire);
+        if current_room_id == 0 {
+            return false;
+        }
+        if let Some(room) = self.get_room(current_room_id) {
+            room.clients.remove(&session.client_id);
+            room.broadcast_user_left(session.client_id);
+            session.room_id.store(0, Ordering::Release);
+            if room.client_count() == 0 {
+                self.rooms
+                    .remove_if(&current_room_id, |_, r| r.client_count() == 0);
+            }
+            return true;
+        }
+        session.room_id.store(0, Ordering::Release);
+        false
+    }
+
+    pub fn unregister_if_inactive(&self, client_id: i32, now_ms: i64, threshold_ms: i64) {
+        let Some(session) = self.get_session(client_id) else {
+            return;
+        };
+        let last = session.last_activity_ms.load(Ordering::Acquire);
+        if now_ms - last <= threshold_ms {
+            return;
+        }
+
+        let _guard = session.op_lock.lock().unwrap();
+        let last = session.last_activity_ms.load(Ordering::Acquire);
+        if now_ms - last <= threshold_ms {
+            return;
+        }
+
+        if let Some((_, removed)) = self.sessions.remove(&client_id) {
+            self.leave_room_locked(&removed);
+            let ep = removed.get_endpoint();
+            self.endpoint_sessions
+                .remove_if(&ep, |_, s| Arc::ptr_eq(s, &removed));
+            removed.get_channel().close();
+        }
+    }
+
+    pub fn unregister_if_channel(
+        &self,
+        client_id: i32,
+        expected: Option<&Arc<SendChannel>>,
+    ) {
+        let Some(session) = self.get_session(client_id) else {
+            return;
+        };
+        if let Some(exp) = expected {
+            if !Arc::ptr_eq(&session.get_channel(), exp) {
+                return;
+            }
+        }
+
+        let _guard = session.op_lock.lock().unwrap();
+        if let Some(exp) = expected {
+            if !Arc::ptr_eq(&session.get_channel(), exp) {
+                return;
+            }
+        }
+
+        if let Some((_, removed)) = self.sessions.remove(&client_id) {
+            self.leave_room_locked(&removed);
+            let ep = removed.get_endpoint();
+            self.endpoint_sessions
+                .remove_if(&ep, |_, s| Arc::ptr_eq(s, &removed));
+            removed.get_channel().close();
+        }
+    }
+}
+
+pub fn spawn_pruning_task(
+    room_manager: Arc<RoomManager>,
+    mut shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let threshold_ms: i64 = 10_000;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let now = now_unix_ms();
+                    let stale_ids: Vec<i32> = room_manager
+                        .sessions
+                        .iter()
+                        .filter_map(|entry| {
+                            let s = entry.value();
+                            let elapsed = now - s.last_activity_ms.load(Ordering::Acquire);
+                            if elapsed > threshold_ms {
+                                println!(
+                                    "[Prune] Client {} inactive for {:.1}s. Pruning session.",
+                                    s.client_id,
+                                    elapsed as f64 / 1000.0
+                                );
+                                Some(s.client_id)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+
+                    for id in stale_ids {
+                        room_manager.unregister_if_inactive(id, now, threshold_ms);
+                    }
+                }
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}

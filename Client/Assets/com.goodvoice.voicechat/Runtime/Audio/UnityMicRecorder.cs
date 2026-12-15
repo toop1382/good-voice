@@ -31,6 +31,7 @@ namespace Client.Audio
         private readonly int _frameSizeInSamples;
 
         private AudioClip _micClip;
+        private readonly string _requestedDevice;
         private string _deviceName;
         private int _clipChannels; // actual channels the clip was created with
         private int _clipTotalSamples; // clip.samples * clip.channels (ring-buffer length)
@@ -50,11 +51,12 @@ namespace Client.Audio
         ///   Samples per output frame (per channel).
         ///   e.g. 480 = 10 ms at 48 kHz.
         /// </param>
-        public UnityMicRecorder(int sampleRate = 48000, int channels = 1, int frameSizeInSamples = 480)
+        public UnityMicRecorder(int sampleRate = 48000, int channels = 1, int frameSizeInSamples = 480, string deviceName = null)
         {
             SampleRate = sampleRate;
             Channels = channels;
             _frameSizeInSamples = frameSizeInSamples;
+            _requestedDevice = deviceName;
             _frameBuffer = new float[frameSizeInSamples * channels];
         }
 
@@ -71,9 +73,9 @@ namespace Client.Audio
                 return;
             }
 
-            _deviceName = devices[0]; // first device is usually the default
+            _deviceName = string.IsNullOrEmpty(_requestedDevice) ? null : _requestedDevice; // null = OS Default Microphone
             Debug.Log($"[UnityMicRecorder] Available mics: {string.Join(", ", devices)}");
-            Debug.Log($"[UnityMicRecorder] Using: '{_deviceName}'");
+            Debug.Log($"[UnityMicRecorder] Using: '{(_deviceName ?? "OS Default")}'");
 
             // Clamp sample rate to what the device supports
             Microphone.GetDeviceCaps(_deviceName, out int minFreq, out int maxFreq);
@@ -131,8 +133,7 @@ namespace Client.Audio
         {
             if (!IsRecording) return;
             IsRecording = false;
-            if (_deviceName != null)
-                Microphone.End(_deviceName);
+            Microphone.End(_deviceName);
             _micClip = null;
             Debug.Log("[UnityMicRecorder] Stopped.");
         }

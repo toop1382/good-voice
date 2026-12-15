@@ -20,7 +20,7 @@ public class NetworkDegradationTests : IClassFixture<ServerFixture>
     [Fact]
     public async Task PacketLossDegradation_ShouldDropPackets()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
 
         int roomId = 201;
         using var sender = new MockClient(10, _fixture.ServerEndPoint);
@@ -50,7 +50,7 @@ public class NetworkDegradationTests : IClassFixture<ServerFixture>
     [Fact]
     public async Task LatencyDegradation_ShouldDelayPackets()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
 
         using var sender = new MockClient(20, _fixture.ServerEndPoint);
         

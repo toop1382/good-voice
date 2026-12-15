@@ -1,0 +1,24 @@
+[package]
+name = "goodvoice-server"
+version = "1.0.0"
+edition = "2021"
+description = "Ultra-low-latency, low-memory Rust voice chat server for GoodVoice (UDP, TCP, WebSocket + Dashboard)"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros", "io-util"] }
+socket2 = "0.5"
+dashmap = "6"
+bytes = "1"
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

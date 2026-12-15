@@ -27,7 +27,11 @@ namespace Client.Editor
             var go = new GameObject("VoiceSystem");
 
             // Ensure UnityMainThreadDispatcher is in the scene
+#if UNITY_2023_1_OR_NEWER
+            var dispatcher = Object.FindFirstObjectByType<UnityMainThreadDispatcher>();
+#else
             var dispatcher = Object.FindObjectOfType<UnityMainThreadDispatcher>();
+#endif
             if (dispatcher == null)
             {
                 var dispatcherGo = new GameObject("UnityMainThreadDispatcher");

@@ -48,8 +48,10 @@ namespace Client.Codec
     {
         public const int maximumPacketDuration = 5760;
 
-#if UNITY_ANDROID
+#if UNITY_ANDROID && !UNITY_EDITOR
         const string dllName = "unityopus";
+#elif UNITY_IOS && !UNITY_EDITOR
+        const string dllName = "__Internal";
 #else
         const string dllName = "UnityOpus";
 #endif

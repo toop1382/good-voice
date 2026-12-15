@@ -1,24 +1,24 @@
 @echo off
-title Voice Chat Server ^& Dashboard
+title GoodVoice Rust Server ^& Dashboard
 color 0B
 echo ==========================================================
-echo           LOW-LATENCY VOICE CHAT SERVER ^& DASHBOARD
+echo         LOW-LATENCY VOICE CHAT SERVER (RUST)
 echo ==========================================================
-echo.
-echo  Starting multi-protocol voice server and Blazor dashboard...
-echo  Please wait a moment for dotnet compilation to complete...
 echo.
 echo  Dashboard URL: http://localhost:5000/
 echo.
-:: Open the dashboard in the default browser automatically
 start "" http://localhost:5000/
-echo.
 
-dotnet run --project Server -c Release
+where cargo >nul 2>nul
+if %ERRORLEVEL% equ 0 (
+    cargo run --release --manifest-path Server\Cargo.toml
+) else (
+    docker compose up --build
+)
 if %ERRORLEVEL% neq 0 (
     color 0C
     echo.
-    echo [ERROR] Failed to start the server. Make sure .NET 8 SDK is installed.
+    echo [ERROR] Failed to start the Rust server. Install Rust/Cargo or Docker.
     echo.
     pause
 )

@@ -51,6 +51,8 @@ namespace Client.Network
         public int Channels = 1;
         [Tooltip("Opus frame size in samples: 480 = 10ms at 48kHz")]
         public int FrameSizeInSamples = 480;
+        [Tooltip("Microphone device name (leave empty to use OS Default Microphone)")]
+        public string MicrophoneDevice = "";
 
         [Header("Weak-Network Optimization")]
         [Tooltip("Automatically adapt Opus bitrate between MinBitrate and MaxBitrate based on packet loss, jitter, and RTT")]
@@ -58,9 +60,13 @@ namespace Client.Network
         public int MinBitrate = 12000;
         public int MaxBitrate = 24000;
         [Tooltip("Skip encoding/sending silence frames below VadThreshold")]
-        public bool EnableVad = true;
-        public float VadThreshold = 0.008f;
-        public float VadHangoverMs = 300f;
+        public bool EnableVad = false;
+        public float VadThreshold = 0.004f;
+        public float VadHangoverMs = 450f;
+
+        [Header("Testing")]
+        [Tooltip("Allow hearing your own voice echoed back from the server (for single-client testing)")]
+        public bool EchoSelf = false;
 
         [Header("Android Audio Settings")]
         [Tooltip("Enable Acoustic Echo Cancellation (AEC) on Android (if supported by device)")]
@@ -71,9 +77,23 @@ namespace Client.Network
         public bool EnableAndroidAGC = true;
 
         // ── Public state ──────────────────────────────────────────────────
-        public State CurrentState { get; private set; } = State.Disconnected;
+        private volatile State _currentState = State.Disconnected;
+        public State CurrentState
+        {
+            get => _currentState;
+            private set => _currentState = value;
+        }
         public float LastRttMs    { get; private set; }
+        public float LastDecodedRms { get; private set; }
+        public int LastDecodedSamples { get; private set; }
+        private int _rxAudioPackets;
+        public int RxAudioPackets => Volatile.Read(ref _rxAudioPackets);
+        public bool IsVadSpeaking => _vad != null && _vad.IsSpeaking;
+        public float VadNoiseFloor => _vad?.NoiseFloor ?? 0f;
+        public float VadOpenThreshold => _vad?.CurrentOpenThreshold ?? VadThreshold;
+        private long _lastDecodeWarnMs;
         public string ActiveProtocol => _transport?.Protocol ?? "None";
+        public string PlaybackDebugStatus => _playback?.GetDebugStatus() ?? "No playback";
         public DiagnosticsCollector Diagnostics => _diagnostics;
 
         // ── Public Events ──────────────────────────────────────────────────
@@ -97,10 +117,10 @@ namespace Client.Network
         private readonly Dictionary<int, long> _lastSpeakEventTimeMs = new();
         private readonly List<int> _timedOutClients = new();
         private byte[] _encodeOutputBuf;
-        private bool _isMuted;
+        private volatile bool _isMuted;
         private DiagnosticsCollector _diagnostics;
         private long _lastServerHeartbeatTimeMs;
-        private long _lastVoiceActivityTimeMs;
+        private VoiceActivityDetector _vad;
         private float _heartbeatTimer;
         private float _diagTickTimer;
         private bool _isDestroyed;
@@ -113,7 +133,11 @@ namespace Client.Network
             _diagnostics = new DiagnosticsCollector();
 
             // Ensure UnityMainThreadDispatcher is present in the scene
+#if UNITY_2023_1_OR_NEWER
+            if (FindFirstObjectByType<UnityMainThreadDispatcher>() == null)
+#else
             if (FindObjectOfType<UnityMainThreadDispatcher>() == null)
+#endif
             {
                 var go = new GameObject("UnityMainThreadDispatcher");
                 go.AddComponent<UnityMainThreadDispatcher>();
@@ -174,6 +198,7 @@ namespace Client.Network
             Debug.Log($"[VoiceNetworkManager] Connecting via {Protocol} to {ServerHost}:{port} as client {ClientId}...");
 
             _transport = VoiceTransportFactory.Create(Protocol, ServerHost, port, ClientId);
+            _transport.AllowSelfEcho   = EchoSelf;
             _transport.OnHandshakeAck  += OnHandshakeAck;
             _transport.OnRoomJoinAck   += OnRoomJoinAck;
             _transport.OnAudioReceived += OnAudioReceived;
@@ -216,6 +241,32 @@ namespace Client.Network
         {
             _isMuted = muted;
             Debug.Log($"[VoiceNetworkManager] Mic {(muted ? "muted" : "unmuted")}.");
+        }
+
+        /// <summary>Enable or disable hearing your own echoed voice (requires server echo-self enabled).</summary>
+        public void SetEchoSelf(bool enabled)
+        {
+            EchoSelf = enabled;
+            if (_transport != null) _transport.AllowSelfEcho = enabled;
+            Debug.Log($"[VoiceNetworkManager] EchoSelf {(enabled ? "enabled" : "disabled")}.");
+        }
+
+        /// <summary>Switch microphone device at runtime (empty/null = OS Default).</summary>
+        public void SetMicrophoneDevice(string deviceName)
+        {
+            MicrophoneDevice = deviceName ?? "";
+            lock (_audioLock)
+            {
+                if (_recorder == null) return;
+                _recorder.OnAudioFrameCaptured -= OnAudioFrameCaptured;
+                _recorder.StopRecording();
+                _recorder.Dispose();
+                _recorder = AudioRecorderFactory.Create(
+                    (int)SampleRate, Channels, FrameSizeInSamples, EnableAndroidAEC, EnableAndroidNS, EnableAndroidAGC,
+                    string.IsNullOrEmpty(MicrophoneDevice) ? null : MicrophoneDevice);
+                _recorder.OnAudioFrameCaptured += OnAudioFrameCaptured;
+                _recorder.StartRecording();
+            }
         }
 
         /// <summary>Switch to a different protocol at runtime (disconnects and reconnects).</summary>
@@ -274,9 +325,11 @@ namespace Client.Network
             _encoder.Signal     = OpusSignal.Voice;
 
             _playback = new AudioPlaybackManager((int)SampleRate, Channels, FrameSizeInSamples, transform);
+            _vad = new VoiceActivityDetector(FrameSizeInSamples * Channels, VadThreshold, VadHangoverMs);
 
             _recorder = AudioRecorderFactory.Create(
-                (int)SampleRate, Channels, FrameSizeInSamples, EnableAndroidAEC, EnableAndroidNS, EnableAndroidAGC);
+                (int)SampleRate, Channels, FrameSizeInSamples, EnableAndroidAEC, EnableAndroidNS, EnableAndroidAGC,
+                string.IsNullOrEmpty(MicrophoneDevice) ? null : MicrophoneDevice);
             _recorder.OnAudioFrameCaptured += OnAudioFrameCaptured;
             _recorder.StartRecording();
 
@@ -336,6 +389,7 @@ namespace Client.Network
             OpusDecoder decoder;
             uint prevSeq = 0;
             bool hasPrevSeq = false;
+            bool seqReset = false;
             long now = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             lock (_decoders)
@@ -344,11 +398,17 @@ namespace Client.Network
                 {
                     decoder = new OpusDecoder(SampleRate, (NumChannels)Channels);
                     _decoders[senderId] = decoder;
-                    UnityMainThreadDispatcher.Enqueue(() => _playback?.AddClient(senderId));
                 }
 
                 hasPrevSeq = _lastAudioSeq.TryGetValue(senderId, out prevSeq);
-                if (!hasPrevSeq || sequenceNumber > prevSeq)
+                if (hasPrevSeq && prevSeq > sequenceNumber + 50)
+                {
+                    // Sender reconnected and restarted sequence numbers
+                    seqReset = true;
+                    _lastAudioSeq[senderId] = sequenceNumber;
+                    hasPrevSeq = false;
+                }
+                else if (!hasPrevSeq || sequenceNumber > prevSeq)
                 {
                     _lastAudioSeq[senderId] = sequenceNumber;
                 }
@@ -356,9 +416,16 @@ namespace Client.Network
                 _lastReceiveTimeMs[senderId] = now;
             }
 
+            if (seqReset)
+            {
+                UnityMainThreadDispatcher.Enqueue(() => _playback?.ResetClient(senderId));
+            }
+
             Interlocked.Exchange(ref _lastServerHeartbeatTimeMs, now);
 
             _diagnostics?.RecordPacketReceived(senderId, (long)sequenceNumber, opusLength, sendTimestamp);
+
+            var playback = _playback;
 
             // Opus Packet Loss Concealment (PLC) for small sequence gaps
             if (hasPrevSeq && sequenceNumber > prevSeq + 1)
@@ -369,10 +436,10 @@ namespace Client.Network
                     for (uint i = 1; i <= gap; i++)
                     {
                         float[] plcPcm = System.Buffers.ArrayPool<float>.Shared.Rent(FrameSizeInSamples * Channels);
-                        int plcDecoded = decoder.Decode(null, 0, plcPcm, FrameSizeInSamples, 0);
-                        if (plcDecoded > 0)
+                        int plcDecoded = decoder.DecodeFrame(null, 0, plcPcm, FrameSizeInSamples, 0);
+                        if (plcDecoded > 0 && playback != null)
                         {
-                            _playback?.EnqueueAudio(senderId, (int)(prevSeq + i), plcPcm);
+                            playback.EnqueueAudio(senderId, (int)(prevSeq + i), plcPcm);
                         }
                         else
                         {
@@ -383,13 +450,28 @@ namespace Client.Network
             }
 
             float[] pcm = System.Buffers.ArrayPool<float>.Shared.Rent(FrameSizeInSamples * Channels);
-            int decoded = decoder.Decode(opusPacket, opusLength, pcm, FrameSizeInSamples);
-            if (decoded > 0)
+            int decoded = decoder.DecodeFrame(opusPacket, opusLength, pcm, FrameSizeInSamples);
+            Interlocked.Increment(ref _rxAudioPackets);
+            LastDecodedSamples = decoded;
+            if (decoded > 0 && playback != null)
             {
-                _playback?.EnqueueAudio(senderId, (int)sequenceNumber, pcm);
+                int sampleCount = decoded * Channels;
+                double sumSq = 0;
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    float v = pcm[i];
+                    sumSq += v * v;
+                }
+                LastDecodedRms = (float)Math.Sqrt(sumSq / sampleCount);
+                playback.EnqueueAudio(senderId, (int)sequenceNumber, pcm);
             }
             else
             {
+                if (decoded <= 0 && now - _lastDecodeWarnMs > 1000)
+                {
+                    _lastDecodeWarnMs = now;
+                    Debug.LogWarning($"[VoiceNetworkManager] Opus decode returned {decoded} (opusLen={opusLength}, frameSize={FrameSizeInSamples})");
+                }
                 System.Buffers.ArrayPool<float>.Shared.Return(pcm);
             }
 
@@ -434,38 +516,40 @@ namespace Client.Network
             {
                 if (_isMuted || CurrentState != State.InRoom || _encoder == null || _transport == null) return;
 
-                double sumSq = 0;
-                for (int i = 0; i < pcm.Length; i++)
+                if (EnableVad && _vad != null)
                 {
-                    float s = pcm[i];
-                    sumSq += s * s;
-                }
-                float rms = (float)Math.Sqrt(sumSq / pcm.Length);
-                _diagnostics?.RecordInputLevelRms(rms);
-
-                if (EnableVad)
-                {
+                    _vad.MinThreshold = VadThreshold;
+                    _vad.HangoverMs = VadHangoverMs;
                     long nowMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    if (rms >= VadThreshold)
-                    {
-                        _lastVoiceActivityTimeMs = nowMs;
-                    }
-                    else if (nowMs - _lastVoiceActivityTimeMs > (long)VadHangoverMs)
-                    {
-                        return;
-                    }
+                    _vad.ProcessFrame(pcm, nowMs, EncodeAndSendFrame);
+                    _diagnostics?.RecordInputLevelRms(_vad.LastCleanRms);
                 }
-
-                long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                int encodedLen = _encoder.Encode(pcm, _encodeOutputBuf);
-                double encodeMs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-
-                if (encodedLen > 0)
+                else
                 {
-                    _diagnostics?.RecordEncodeTime(encodeMs);
-                    _diagnostics?.RecordBytesSent(encodedLen + 28);
-                    _transport.SendAudio(_encodeOutputBuf, encodedLen);
+                    double sumSq = 0;
+                    for (int i = 0; i < pcm.Length; i++)
+                    {
+                        float s = pcm[i];
+                        sumSq += s * s;
+                    }
+                    float rms = (float)Math.Sqrt(sumSq / pcm.Length);
+                    _diagnostics?.RecordInputLevelRms(rms);
+                    EncodeAndSendFrame(pcm);
                 }
+            }
+        }
+
+        private void EncodeAndSendFrame(float[] pcm)
+        {
+            long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            int encodedLen = _encoder.Encode(pcm, _encodeOutputBuf);
+            double encodeMs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+            if (encodedLen > 0)
+            {
+                _diagnostics?.RecordEncodeTime(encodeMs);
+                _diagnostics?.RecordBytesSent(encodedLen + 28);
+                _transport.SendAudio(_encodeOutputBuf, encodedLen);
             }
         }
 
@@ -510,6 +594,8 @@ namespace Client.Network
 
                 _playback?.Dispose();
                 _playback = null;
+                _vad?.Reset();
+                _vad = null;
                 _diagnostics?.Reset();
 
                 if (!suppressDisconnectEvent && wasConnected && !_isDestroyed)

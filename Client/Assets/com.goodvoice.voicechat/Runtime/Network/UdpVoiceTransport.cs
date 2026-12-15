@@ -19,6 +19,7 @@ namespace Client.Network
 
         public string Protocol      => "UDP";
         public bool   IsConnected   { get; private set; }
+        public bool   AllowSelfEcho { get; set; }
         public int    ClientId      { get; set; }
         public int    RoomId        { get; private set; }
 
@@ -127,7 +128,7 @@ namespace Client.Network
         public void Disconnect()
         {
             IsConnected = false;
-            _cts?.Cancel();
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             try { _socket?.Close(); } catch { }
         }
 
@@ -194,7 +195,7 @@ namespace Client.Network
                     OnRoomJoinAck?.Invoke(ok);
                     break;
                 case 3:
-                    if (payloadLen > 0 && senderId != ClientId)
+                    if (payloadLen > 0 && (AllowSelfEcho || senderId != ClientId))
                     {
                         byte[] opus = System.Buffers.ArrayPool<byte>.Shared.Rent(payloadLen);
                         try

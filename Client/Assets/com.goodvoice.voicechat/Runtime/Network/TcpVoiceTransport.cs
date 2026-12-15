@@ -24,6 +24,7 @@ namespace Client.Network
 
         public string Protocol    => "TCP";
         public bool   IsConnected { get; private set; }
+        public bool   AllowSelfEcho { get; set; }
         public int    ClientId    { get; set; }
         public int    RoomId      { get; private set; }
 
@@ -112,7 +113,7 @@ namespace Client.Network
         public void Disconnect()
         {
             IsConnected = false;
-            _cts?.Cancel();
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             try { _tcp?.Close(); } catch { }
         }
 
@@ -171,7 +172,7 @@ namespace Client.Network
                     bool ok = payloadLen >= 4 && BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(HeaderSize, 4)) == 1;
                     OnRoomJoinAck?.Invoke(ok);
                     break;
-                case 3 when payloadLen > 0 && senderId != ClientId:
+                case 3 when payloadLen > 0 && (AllowSelfEcho || senderId != ClientId):
                     {
                         byte[] opus = System.Buffers.ArrayPool<byte>.Shared.Rent(payloadLen);
                         try
@@ -219,10 +220,11 @@ namespace Client.Network
                  Buffer.BlockCopy(payload, payloadOffset, frame, 4 + HeaderSize, payloadLen);
              }
 
-             bool dropped = _sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem);
-             if (dropped && oldItem.buf != null)
+             bool dropped = false;
+             if (_sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem))
              {
-                 ArrayPool<byte>.Shared.Return(oldItem.buf);
+                 dropped = true;
+                 if (oldItem.buf != null) ArrayPool<byte>.Shared.Return(oldItem.buf);
              }
 
              _sendQueue.Enqueue((frame, frameLen));

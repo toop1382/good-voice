@@ -49,6 +49,7 @@ namespace Client.Audio
         private readonly int _snapDeltaFrames;
 
         private readonly ConcurrentDictionary<int, RemoteStream> _streams = new();
+        private volatile bool _disposed;
         // Fixed power-of-2 zero buffers (1..4096 floats) to clear AudioClip ranges with zero GC
         private static readonly float[][] _zeroBuffers = CreateZeroBuffers();
 
@@ -152,6 +153,12 @@ namespace Client.Audio
         /// </summary>
         public void EnqueueAudio(int clientId, int absoluteIndex, float[] pcmFloats)
         {
+            if (_disposed)
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(pcmFloats);
+                return;
+            }
+
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var s = _streams.GetOrAdd(clientId, _ => new RemoteStream
             {
@@ -208,13 +215,29 @@ namespace Client.Audio
         /// </summary>
         public void Tick()
         {
+            if (_disposed) return;
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int activePlayingCount = 0;
+            foreach (var kvp in _streams)
+            {
+                var st = kvp.Value;
+                if (st.IsActive && !st.IsBuffering && st.Source != null && st.Source.isPlaying)
+                    activePlayingCount++;
+            }
+            float speakerVolume = activePlayingCount > 1
+                ? Mathf.Clamp(1f / Mathf.Sqrt(activePlayingCount), 0.35f, 1f)
+                : 1f;
+
             foreach (var kvp in _streams)
                 {
                     var s = kvp.Value;
                     if (s.Source == null || s.Clip == null)
                     {
                         EnsureStreamInitialized(kvp.Key, s);
+                    }
+                    if (s.Source != null)
+                    {
+                        s.Source.volume = speakerVolume;
                     }
 
                     long idleTime = now - s.LastActivityTimeMs;
@@ -323,9 +346,14 @@ namespace Client.Audio
                     bool starved = (buffered < _frameSizeInSamples / 2) || (buffered > _clipFrames - _frameSizeInSamples);
                     if (starved)
                     {
-                        // Underflow: network jitter exceeded our buffer.
-                        s.TargetDelayFrames = Math.Min(s.TargetDelayFrames + _starvationStepFrames, _maxTargetDelayFrames);
-                        s.LastStarvationTimeMs = now;
+                        // Only treat as network jitter if packets were still arriving recently;
+                        // otherwise the sender simply paused via VAD/DTX.
+                        long silenceGapMs = now - s.LastActivityTimeMs;
+                        if (silenceGapMs < (long)Math.Max(120f, _frameMs * 5f))
+                        {
+                            s.TargetDelayFrames = Math.Min(s.TargetDelayFrames + _starvationStepFrames, _maxTargetDelayFrames);
+                            s.LastStarvationTimeMs = now;
+                        }
 
                         s.Source.Pause();
                         s.IsBuffering = true;
@@ -423,6 +451,24 @@ namespace Client.Audio
         }
 
         /// <summary>
+        /// Reset a remote speaker's ring buffer alignment (e.g. when the sender reconnects and restarts sequence numbers).
+        /// Must be called on the main Unity thread.
+        /// </summary>
+        public void ResetClient(int clientId)
+        {
+            if (!_streams.TryGetValue(clientId, out var stream)) return;
+            if (stream.Source != null) stream.Source.Pause();
+            stream.Clip?.Clear();
+            stream.LatestAbsoluteIndex = -1;
+            stream.LastPlayPos = 0;
+            stream.IsBuffering = true;
+            while (stream.FrameQueue.TryDequeue(out var item))
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);
+            }
+        }
+
+        /// <summary>
         /// Remove a remote speaker. Must be called on the main Unity thread.
         /// </summary>
         public void RemoveClient(int clientId)
@@ -433,6 +479,10 @@ namespace Client.Audio
                 stream.Source.Stop();
                 UnityEngine.Object.Destroy(stream.Source.gameObject);
             }
+            if (stream.Clip?.AudioClip != null)
+            {
+                UnityEngine.Object.Destroy(stream.Clip.AudioClip);
+            }
             while (stream.FrameQueue.TryDequeue(out var item))
             {
                 System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);
@@ -440,13 +490,40 @@ namespace Client.Audio
             Debug.Log($"[AudioPlaybackManager] Removed stream for client {clientId}");
         }
 
+        /// <summary>Returns a compact one-line status of active playback streams for diagnostics.</summary>
+        public string GetDebugStatus()
+        {
+            if (_streams.IsEmpty) return "No streams";
+            var sb = new System.Text.StringBuilder();
+            foreach (var kvp in _streams)
+            {
+                var s = kvp.Value;
+                bool playing = s.Source != null && s.Source.isPlaying;
+                int tSamples = s.Source != null ? s.Source.timeSamples : 0;
+                int nextLocal = (s.LatestAbsoluteIndex != -1 && s.Clip != null)
+                    ? s.Clip.GetNormalizedIndex(s.LatestAbsoluteIndex + 1)
+                    : 0;
+                if (nextLocal < 0) nextLocal = 0;
+                int writePos = nextLocal * _frameSizeInSamples;
+                int bufferedSamples = (writePos - tSamples + _clipFrames) % _clipFrames;
+                float bufferedMs = bufferedSamples * 1000f / _sampleRate;
+                float targetMs = s.TargetDelayFrames * _frameMs;
+                if (sb.Length > 0) sb.Append(" | ");
+                sb.Append($"#{kvp.Key} play={playing} buf={s.IsBuffering} {bufferedMs:F0}/{targetMs:F0}ms q={s.FrameQueue.Count} ts={tSamples}");
+            }
+            return sb.ToString();
+        }
+
         public void Dispose()
         {
+            _disposed = true;
             foreach (var kvp in _streams)
             {
                 kvp.Value.Source?.Stop();
                 if (kvp.Value.Source != null)
                     UnityEngine.Object.Destroy(kvp.Value.Source.gameObject);
+                if (kvp.Value.Clip?.AudioClip != null)
+                    UnityEngine.Object.Destroy(kvp.Value.Clip.AudioClip);
                 while (kvp.Value.FrameQueue.TryDequeue(out var item))
                 {
                     System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);

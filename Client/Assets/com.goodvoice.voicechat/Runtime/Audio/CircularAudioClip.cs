@@ -14,7 +14,8 @@ namespace Client.Audio
 
         // Holds the first valid segment index received by the buffer to make sure that future
         // writes are not of older indices
-        public int FirstIndex { get; private set; } = -1;
+        public int FirstIndex { get; private set; } = 0;
+        private bool _initialized;
 
         private readonly float[] _singleSegZeroBuffer;
         private readonly float[] _allSegZeroBuffer;
@@ -34,7 +35,8 @@ namespace Client.Audio
             Channels = channels;
             SegDataLen = segDataLen;
             SegCount = segCount;
-            FirstIndex = -1;
+            FirstIndex = 0;
+            _initialized = false;
 
             _singleSegZeroBuffer = new float[segDataLen];
             _allSegZeroBuffer = new float[segDataLen * segCount];
@@ -61,6 +63,7 @@ namespace Client.Audio
             // We want Mod(absoluteIndex - FirstIndex, SegCount) == targetLocalIndex
             // This is satisfied by setting FirstIndex = absoluteIndex - targetLocalIndex.
             FirstIndex = absoluteIndex - targetLocalIndex;
+            _initialized = true;
         }
 
         /// <summary>
@@ -71,10 +74,14 @@ namespace Client.Audio
             if (audioSegment.Length < SegDataLen) return false;
 
             // Reject if the index is older than our starting point
-            if (absoluteIndex < 0 || (FirstIndex != -1 && absoluteIndex < FirstIndex)) return false;
+            if (absoluteIndex < 0 || (_initialized && absoluteIndex < FirstIndex)) return false;
 
             // If this is the first segment fed
-            if (FirstIndex == -1) FirstIndex = absoluteIndex;
+            if (!_initialized)
+            {
+                FirstIndex = absoluteIndex;
+                _initialized = true;
+            }
 
             // Convert the absolute index into a looped-around index
             var localIndex = GetNormalizedIndex(absoluteIndex);
@@ -93,7 +100,7 @@ namespace Client.Audio
         /// Returns the index after looping around the buffer (0 to SegCount - 1)
         /// </summary>
         public int GetNormalizedIndex(int absoluteIndex) {
-            if (FirstIndex == -1 || absoluteIndex < FirstIndex) return -1;
+            if (!_initialized || absoluteIndex < FirstIndex) return -1;
             return Mod(absoluteIndex - FirstIndex, SegCount);
         }
 
@@ -116,7 +123,8 @@ namespace Client.Audio
         /// </summary>
         public void Clear() {
             AudioClip.SetData(_allSegZeroBuffer, 0);
-            FirstIndex = -1;
+            FirstIndex = 0;
+            _initialized = false;
         }
 
         private int Mod(int a, int b) {

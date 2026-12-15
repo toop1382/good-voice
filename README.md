@@ -1,9 +1,9 @@
-# Low-Latency Voice Chat — Unity + .NET
+# Low-Latency Voice Chat — Unity + Rust
 
-A production-grade, cross-platform (Windows + Android) voice chat system with:
-- **Opus** audio encoding (via native DLL/SO)
+A production-grade, cross-platform (Windows + Android + macOS + iOS) voice chat system with:
+- **Opus** audio encoding (via native DLL/SO/bundle)
 - **Native audio capture** (WASAPI on Windows, `AudioRecord` JNI on Android)
-- **UDP-based .NET server** with multi-worker CPU-scaled packet routing
+- **Ultra-low-latency Rust server** (`Tokio` + `Axum`, ~1.2 MB RAM) with zero-copy packet routing
 - **Real-time latency diagnostics** overlay in Unity
 - **MockClient** load simulator for scalability testing
 
@@ -43,7 +43,7 @@ A production-grade, cross-platform (Windows + Android) voice chat system with:
 
 | Project | Description |
 |---------|-------------|
-| `Server/` | .NET 8 async UDP voice server |
+| `Server/` | Rust async multi-protocol voice server (`Tokio` + `Axum`) |
 | `Shared/` | Packet header + serializer (shared by server & MockClient) |
 | `MockClient/` | Multi-client load simulator with latency profiling |
 | `Tests/` | xUnit integration tests |
@@ -54,6 +54,13 @@ A production-grade, cross-platform (Windows + Android) voice chat system with:
 ---
 
 ## Quick Start
+
+### 0. Install Unity Client via UPM (Git URL)
+In Unity: **Window → Package Manager → + → Add package from git URL...**
+```
+https://github.com/toop1382/good-voice.git?path=/Client/Assets/com.goodvoice.voicechat
+```
+Then use **Tools → GoodVoice → Setup Voice Chat** in your scene.
 
 ### 1. Run the Server
 **Option A — One-Click (Windows):**
@@ -67,9 +74,11 @@ chmod +x install_service.sh
 ```
 This compiles the server in Release mode, deploys it to `/opt/voice-chat/`, and registers it under systemd as `voice-chat.service` with `Restart=always` enabled.
 
-**Option C — CLI (Windows/Linux/macOS):**
+**Option C — CLI / Docker:**
 ```powershell
-dotnet run --project Server -c Release -- --port 50005
+docker compose up --build
+# or with Cargo installed locally:
+cargo run --release --manifest-path Server/Cargo.toml -- --udp-port 50005
 ```
 
 ### 2. Run the Load Simulator

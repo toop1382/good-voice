@@ -243,7 +243,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_1_1_JoinRoom_NegativeRoomId()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20101, _fixture.ServerEndPoint);
         
         // Joining with a negative Room ID should not crash the server.
@@ -256,7 +256,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_1_2_JoinRoom_MaxIntegerRoomId()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20102, _fixture.ServerEndPoint);
         var (hs, join) = await PerformHandshakeAndJoinAsync(client, int.MaxValue);
         Assert.True(hs && join);
@@ -265,7 +265,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_1_3_DuplicateRoomJoin()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20103, _fixture.ServerEndPoint);
         var (hs, join1) = await PerformHandshakeAndJoinAsync(client, 20203);
         Assert.True(hs && join1);
@@ -286,7 +286,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_1_4_LeaveRoom_WithoutJoiningFirst()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20104, _fixture.ServerEndPoint);
         
         // Handshake first to register
@@ -306,7 +306,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_1_5_JoinRoom_EmptyZeroRoomId()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20105, _fixture.ServerEndPoint);
         var (hs, join) = await PerformHandshakeAndJoinAsync(client, 0);
         // Joining room 0 acts as a leave/null room, but let's assert it is processed and doesn't crash.
@@ -321,7 +321,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_2_1_SendAudio_EmptyZeroPayload()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20210, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20211, _fixture.ServerEndPoint);
 
@@ -341,7 +341,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_2_2_SendAudio_MaxAllowedPayload()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20212, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20213, _fixture.ServerEndPoint);
 
@@ -365,7 +365,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_2_3_SendAudio_OversizedPayload()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20214, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20215, _fixture.ServerEndPoint);
 
@@ -385,7 +385,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_2_4_SendAudio_NoOtherClientsInRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20216, _fixture.ServerEndPoint);
         await PerformHandshakeAndJoinAsync(sender, 20303);
 
@@ -404,7 +404,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_2_5_SendAudio_PriorToJoiningAnyRoom()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20217, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20218, _fixture.ServerEndPoint);
 
@@ -430,7 +430,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_3_1_SendPacket_SmallerThanHeaderSize()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20310, _fixture.ServerEndPoint);
         
         // Handshake
@@ -452,7 +452,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_3_2_SendPacket_InvalidPacketType()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20311, _fixture.ServerEndPoint);
         
         // Handshake
@@ -473,7 +473,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_3_3_PayloadLength_Mismatch_TooSmall()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20312, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20313, _fixture.ServerEndPoint);
 
@@ -493,7 +493,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_3_4_PayloadLength_Mismatch_TooLarge()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20314, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20315, _fixture.ServerEndPoint);
 
@@ -513,7 +513,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_3_5_SendPacket_FutureTimestamp()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20316, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20317, _fixture.ServerEndPoint);
 
@@ -536,7 +536,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_4_1_RTT_DelayedResponse()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new MockClient(20400, _fixture.ServerEndPoint);
         
         // Set artificial delay to 100ms
@@ -583,7 +583,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_4_4_SpammingPackets()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20401, _fixture.ServerEndPoint);
         await PerformHandshakeAndJoinAsync(client, 20400);
 
@@ -603,7 +603,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_4_5_TimestampInPast()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var sender = new RawTestClient(20402, _fixture.ServerEndPoint);
         using var receiver = new RawTestClient(20403, _fixture.ServerEndPoint);
 
@@ -626,7 +626,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_1_SendMalformedRandomBytes()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20500, _fixture.ServerEndPoint);
         
         // Send garbage
@@ -642,7 +642,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_2_RapidJoinLeaveToggle()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20501, _fixture.ServerEndPoint);
 
         // Handshake
@@ -671,7 +671,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_3_MassDisconnect_20Clients()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         int count = 20;
         var clients = new List<RawTestClient>();
 
@@ -699,7 +699,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_4_SendPacket_ZeroBufferLength()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(20800, _fixture.ServerEndPoint);
         
         // Send a 0-byte packet
@@ -713,7 +713,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_5_PortScanningSimulation()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         
         using var client = new RawTestClient(20900, _fixture.ServerEndPoint);
         
@@ -734,7 +734,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_6_TcpHandshakeAndJoin_Success()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         
         IPEndPoint tcpEndPoint = new IPEndPoint(_fixture.ServerEndPoint.Address, 50006);
         using var client = new RawTcpTestClient(22222, tcpEndPoint);
@@ -747,7 +747,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_7_TcpReconnectSameClientId_Success()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         
         IPEndPoint tcpEndPoint = new IPEndPoint(_fixture.ServerEndPoint.Address, 50006);
         int clientId = 33333;
@@ -784,7 +784,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_8_HandshakeTimestamps_AreValidUnixEpochMs()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client = new RawTestClient(22223, _fixture.ServerEndPoint);
 
         long beforeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -803,7 +803,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_9_RoomZeroLeave_DoesNotBroadcastUserJoinedAndStopsAudio()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(22224, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(22225, _fixture.ServerEndPoint);
 
@@ -825,7 +825,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_10_PresenceNotifications_UserJoinedAndLeft_DeliveredWithMetadata()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         using var client1 = new RawTestClient(22226, _fixture.ServerEndPoint);
         using var client2 = new RawTestClient(22227, _fixture.ServerEndPoint);
 
@@ -857,7 +857,7 @@ public class Tier2Tests : IClassFixture<ServerFixture>
     [Fact]
     public async Task T2_5_11_TcpAutoGeneratedClientId_ConnectsAndCleansUp()
     {
-        if (_fixture.ServerProcess == null) return;
+        if (!_fixture.IsServerRunning) return;
         IPEndPoint tcpEndPoint = new IPEndPoint(_fixture.ServerEndPoint.Address, 50006);
 
         int assignedId;

@@ -31,7 +31,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MockClient\MockClient.csproj" />
-    <ProjectReference Include="..\Server\Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

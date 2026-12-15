@@ -14,6 +14,7 @@ namespace Client.Network
         string Protocol { get; }
 
         bool IsConnected { get; }
+        bool AllowSelfEcho { get; set; }
         int ClientId { get; set; }
         int RoomId { get; }
 

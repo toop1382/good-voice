@@ -25,7 +25,7 @@ namespace Client.Network
         private string _clientIdStr;
         private string _roomIdStr;
         private int _protocolIndex; // 0 = UDP, 1 = TCP, 2 = WebSocket
-        private Rect _windowRect = new Rect(20, 20, 360, 520); // Draggable window rect
+        private Rect _windowRect = new Rect(20, 20, 400, 640); // Draggable window rect
 
         // Styling textures
         private Texture2D _panelTex;
@@ -225,6 +225,23 @@ namespace Client.Network
 
             GUILayout.EndHorizontal();
 
+            GUILayout.Space(6);
+
+            // --- Echo Self & VAD Toggles ---
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(_manager.EchoSelf ? "ECHO SELF: ON" : "ECHO SELF: OFF", _buttonStyle))
+            {
+                _manager.SetEchoSelf(!_manager.EchoSelf);
+            }
+            string vadLabel = _manager.EnableVad
+                ? (_manager.IsVadSpeaking ? "VAD: SPEAKING" : "VAD: SILENT")
+                : "VAD: OFF";
+            if (GUILayout.Button(vadLabel, _buttonStyle))
+            {
+                _manager.EnableVad = !_manager.EnableVad;
+            }
+            GUILayout.EndHorizontal();
+
             GUILayout.Space(12);
 
             // --- Divider line ---
@@ -295,6 +312,17 @@ namespace Client.Network
             GUILayout.Label($"Tx: {snap.SendKbps:F1} kbps  Rx: {snap.RecvKbps:F1} kbps", _inputStyle);
             GUILayout.EndHorizontal();
 
+            GUILayout.Space(2);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Rx Audio RMS:", _labelStyle, GUILayout.Width(100));
+            GUILayout.Label($"{_manager.LastDecodedRms:F4} (pkts={_manager.RxAudioPackets}, dec={_manager.LastDecodedSamples})", _inputStyle);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2);
+
+            GUILayout.Label($"Playback: {_manager.PlaybackDebugStatus}", _inputStyle);
+
             GUILayout.Space(12);
 
             // --- Microphone Control & Level Meter ---
@@ -302,13 +330,39 @@ namespace Client.Network
 
             GUILayout.Space(8);
 
+            // Microphone Selector Button
+            string currentMicLabel = string.IsNullOrEmpty(_manager.MicrophoneDevice) ? "OS Default" : _manager.MicrophoneDevice;
+            if (GUILayout.Button($"Mic: {currentMicLabel}", _buttonStyle))
+            {
+                string[] devices = Microphone.devices;
+                if (devices != null && devices.Length > 0)
+                {
+                    if (string.IsNullOrEmpty(_manager.MicrophoneDevice))
+                    {
+                        _manager.SetMicrophoneDevice(devices[0]);
+                    }
+                    else
+                    {
+                        int idx = Array.IndexOf(devices, _manager.MicrophoneDevice);
+                        string next = (idx >= 0 && idx + 1 < devices.Length) ? devices[idx + 1] : "";
+                        _manager.SetMicrophoneDevice(next);
+                    }
+                }
+            }
+
+            GUILayout.Space(6);
+
             // Microphone Level Visual Bar
             GUILayout.BeginHorizontal();
             GUILayout.Label("Mic Level:", _labelStyle, GUILayout.Width(70));
             float volumeLevel = snap.InputLevelRms;
             // Draw custom progress bar
-            Rect meterRect = GUILayoutUtility.GetRect(180, 16);
+            Rect meterRect = GUILayoutUtility.GetRect(130, 16);
             DrawLevelMeter(meterRect, volumeLevel);
+            if (_manager.EnableVad)
+            {
+                GUILayout.Label($"{volumeLevel:F3}/{_manager.VadOpenThreshold:F3}", _inputStyle, GUILayout.Width(95));
+            }
             GUILayout.EndHorizontal();
 
             // Drag window behavior
