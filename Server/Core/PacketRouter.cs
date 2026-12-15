@@ -28,33 +28,34 @@ namespace Server.Core
         /// <param name="senderEndPoint">Logical endpoint of the sender.</param>
         /// <param name="senderChannel">Send channel back to the originating client.</param>
         /// <param name="serverReceiveTimestampMs">Server-side receive wall-clock time.</param>
-        public void RoutePacket(
+        public int RoutePacket(
             byte[] buffer,
             int length,
             IPEndPoint senderEndPoint,
             ISendChannel senderChannel,
             long serverReceiveTimestampMs)
         {
-            if (length < VoicePacketHeader.HeaderSize) return;
+            if (length < VoicePacketHeader.HeaderSize) return -1;
 
             if (!PacketSerializer.TryDeserializeHeader(buffer.AsSpan(0, length), out var header))
-                return;
+                return -1;
 
             int actualPayloadSize = length - VoicePacketHeader.HeaderSize;
             if (header.PayloadLength < 0 || header.PayloadLength != actualPayloadSize || header.PayloadLength > 1500)
-                return;
+                return -1;
 
             switch (header.PacketType)
             {
-                case 1: HandleHandshake(header, buffer, length, senderEndPoint, senderChannel, serverReceiveTimestampMs); break;
-                case 2: HandleRoomJoin(header, buffer, length, senderEndPoint, senderChannel); break;
-                case 3: HandleAudio(header, buffer, length, senderEndPoint); break;
-                case 4: HandleHeartbeat(header, senderEndPoint, senderChannel); break;
+                case 1: return HandleHandshake(header, buffer, length, senderEndPoint, senderChannel, serverReceiveTimestampMs);
+                case 2: HandleRoomJoin(header, buffer, length, senderEndPoint, senderChannel); return header.ClientId;
+                case 3: HandleAudio(header, buffer, length, senderEndPoint); return header.ClientId;
+                case 4: HandleHeartbeat(header, senderEndPoint, senderChannel); return header.ClientId;
+                default: return -1;
             }
         }
 
         // ── Handshake ────────────────────────────────────────────────────
-        private void HandleHandshake(
+        private int HandleHandshake(
             in VoicePacketHeader header,
             byte[] buffer,
             int length,
@@ -73,7 +74,7 @@ namespace Server.Core
                 session.Metadata = System.Text.Encoding.UTF8.GetString(buffer, VoicePacketHeader.HeaderSize, header.PayloadLength);
             }
 
-            long serverSendTimestampMs = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
+            long serverSendTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             // ACK: Type=1, Payload=16 bytes (S0=server receive time, S1=server send time)
             byte[] ackBuf = new byte[VoicePacketHeader.HeaderSize + 16];
@@ -88,6 +89,7 @@ namespace Server.Core
 
             senderChannel.Send(ackBuf, ackBuf.Length);
             Console.WriteLine($"[{senderChannel.Protocol}] Client {clientId} handshake from {senderEndPoint}");
+            return clientId;
         }
 
         // ── Room Join ────────────────────────────────────────────────────
@@ -118,7 +120,7 @@ namespace Server.Core
             var ackHeader = new VoicePacketHeader(
                 packetType: 2, roomId: roomId, clientId: clientId,
                 sequenceNumber: 0,
-                sendTimestamp: DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,
+                sendTimestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 payloadLength: 4);
 
             PacketSerializer.TrySerializeHeader(ackHeader, ackBuf.AsSpan());

@@ -79,6 +79,30 @@ public class Tier1Tests : IClassFixture<ServerFixture>
             }
         }
 
+        public async Task<byte[]> ReceivePacketOfTypeAsync(int expectedPacketType, int timeoutMs = 2000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (true)
+            {
+                int remaining = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                if (remaining <= 0)
+                    throw new TimeoutException($"Timed out waiting for packet type {expectedPacketType}.");
+
+                var pkt = await ReceiveAsync(remaining);
+                if (pkt.Length >= 28 && Shared.Serialization.PacketSerializer.TryDeserializeHeader(pkt, out var header))
+                {
+                    if (header.PacketType == expectedPacketType)
+                        return pkt;
+                }
+            }
+        }
+
+        public async Task<byte[]> SendAndReceiveOfTypeAsync(byte[] sendBuffer, int expectedPacketType, int timeoutMs = 2000)
+        {
+            await Socket.SendToAsync(sendBuffer, SocketFlags.None, ServerEndPoint);
+            return await ReceivePacketOfTypeAsync(expectedPacketType, timeoutMs);
+        }
+
         public void Dispose()
         {
             try
@@ -109,14 +133,14 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         {
             // Handshake
             var handshakeBytes = CreatePacket(1, 0, client.ClientId, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            var handshakeResponse = await client.SendAndReceiveAsync(handshakeBytes);
+            var handshakeResponse = await client.SendAndReceiveOfTypeAsync(handshakeBytes, 1);
             if (handshakeResponse.Length < 28) return (false, false);
             Shared.Serialization.PacketSerializer.TryDeserializeHeader(handshakeResponse, out var hsHeader);
             bool handshakeSuccess = hsHeader.PacketType == 1 && hsHeader.ClientId == client.ClientId;
 
             // Join Room
             var joinBytes = CreatePacket(2, roomId, client.ClientId, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            var joinResponse = await client.SendAndReceiveAsync(joinBytes);
+            var joinResponse = await client.SendAndReceiveOfTypeAsync(joinBytes, 2);
             if (joinResponse.Length < 28 + 4) return (handshakeSuccess, false);
             Shared.Serialization.PacketSerializer.TryDeserializeHeader(joinResponse, out var joinHeader);
             int successVal = BinaryPrimitives.ReadInt32LittleEndian(joinResponse.AsSpan(28, 4));
@@ -157,20 +181,20 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         // Verify broadcast works first
         var audioBytes = CreatePacket(3, 20102, client1.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 1, 2 });
         await client1.SendAsync(audioBytes);
-        var recvBytes = await client2.ReceiveAsync();
+        var recvBytes = await client2.ReceivePacketOfTypeAsync(3);
         Assert.True(recvBytes.Length > 0);
 
         // Client 1 leaves room 20102 by joining room 0
         var join0 = CreatePacket(2, 0, client1.ClientId, 2, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var response = await client1.SendAndReceiveAsync(join0);
+        var response = await client1.SendAndReceiveOfTypeAsync(join0, 2);
         Assert.True(response.Length >= 32);
 
         // Client 1 sends audio to 20102 again (server should drop it because client is in room 0 now)
         var audioBytes2 = CreatePacket(3, 20102, client1.ClientId, 3, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 3, 4 });
         await client1.SendAsync(audioBytes2);
 
-        // Client 2 should not receive anything
-        await Assert.ThrowsAnyAsync<Exception>(async () => await client2.ReceiveAsync(500));
+        // Client 2 should not receive any audio
+        await Assert.ThrowsAnyAsync<Exception>(async () => await client2.ReceivePacketOfTypeAsync(3, 500));
     }
 
     [Fact]
@@ -205,7 +229,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         // Send in Room A
         var audio = CreatePacket(3, 20104, client1.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 1 });
         await client1.SendAsync(audio);
-        var recvA = await clientA.ReceiveAsync();
+        var recvA = await clientA.ReceivePacketOfTypeAsync(3);
         Assert.True(recvA.Length > 0);
 
         // Switch client 1 to Room B
@@ -215,11 +239,11 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         // Send in Room B
         var audioB = CreatePacket(3, 20105, client1.ClientId, 2, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 2 });
         await client1.SendAsync(audioB);
-        var recvB = await clientB.ReceiveAsync();
+        var recvB = await clientB.ReceivePacketOfTypeAsync(3);
         Assert.True(recvB.Length > 0);
 
-        // Client A should not receive this
-        await Assert.ThrowsAnyAsync<Exception>(async () => await clientA.ReceiveAsync(500));
+        // Client A should not receive this audio
+        await Assert.ThrowsAnyAsync<Exception>(async () => await clientA.ReceivePacketOfTypeAsync(3, 500));
     }
 
     [Fact]
@@ -244,7 +268,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         // Others should receive
         for (int i = 1; i < 5; i++)
         {
-            var recv = await clients[i].ReceiveAsync();
+            var recv = await clients[i].ReceivePacketOfTypeAsync(3);
             Assert.True(recv.Length > 0);
         }
 
@@ -268,7 +292,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var audio = CreatePacket(3, 20120, client1.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 5, 6 });
         await client1.SendAsync(audio);
 
-        var recv = await client2.ReceiveAsync();
+        var recv = await client2.ReceivePacketOfTypeAsync(3);
         Assert.True(recv.Length > 28);
     }
 
@@ -287,8 +311,8 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var audio = CreatePacket(3, 20121, sender.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 7, 8 });
         await sender.SendAsync(audio);
 
-        var recv1 = await receiver1.ReceiveAsync();
-        var recv2 = await receiver2.ReceiveAsync();
+        var recv1 = await receiver1.ReceivePacketOfTypeAsync(3);
+        var recv2 = await receiver2.ReceivePacketOfTypeAsync(3);
         Assert.True(recv1.Length > 28 && recv2.Length > 28);
     }
 
@@ -306,11 +330,11 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         await client1.SendAsync(audio);
 
         // Verify client 2 receives
-        var recv2 = await client2.ReceiveAsync();
+        var recv2 = await client2.ReceivePacketOfTypeAsync(3);
         Assert.True(recv2.Length > 0);
 
         // Assert client 1 did not receive its own packet
-        await Assert.ThrowsAnyAsync<Exception>(async () => await client1.ReceiveAsync(500));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await client1.ReceivePacketOfTypeAsync(3, 500));
     }
 
     [Fact]
@@ -341,13 +365,13 @@ public class Tier1Tests : IClassFixture<ServerFixture>
 
         // Join sender to room 0 (Leave)
         var leaveBytes = CreatePacket(2, 0, sender.ClientId, 2, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        await sender.SendAndReceiveAsync(leaveBytes);
+        await sender.SendAndReceiveOfTypeAsync(leaveBytes, 2);
 
         // Try to send audio to 20125 from sender (which is in room 0)
         var audio = CreatePacket(3, 20125, sender.ClientId, 3, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 1 });
         await sender.SendAsync(audio);
 
-        await Assert.ThrowsAnyAsync<Exception>(async () => await receiver.ReceiveAsync(500));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await receiver.ReceivePacketOfTypeAsync(3, 500));
     }
 
     #endregion
@@ -410,7 +434,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var audio = CreatePacket(3, 20131, client1.ClientId, seq, ts, payload);
         await client1.SendAsync(audio);
 
-        var recv = await client2.ReceiveAsync();
+        var recv = await client2.ReceivePacketOfTypeAsync(3);
         Assert.True(recv.Length == 28 + 4);
         Shared.Serialization.PacketSerializer.TryDeserializeHeader(recv, out var header);
         Assert.Equal(3, header.PacketType);
@@ -454,7 +478,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var audio = CreatePacket(3, 20133, client1.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 255 });
         await client1.SendAsync(audio);
 
-        var recv = await client2.ReceiveAsync();
+        var recv = await client2.ReceivePacketOfTypeAsync(3);
         Assert.Equal(29, recv.Length);
         Shared.Serialization.PacketSerializer.TryDeserializeHeader(recv, out var header);
         Assert.Equal(1, header.PayloadLength);
@@ -500,7 +524,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         uint expectedSeq = 1;
         for (int i = 0; i < 5; i++)
         {
-            var recv = await client2.ReceiveAsync();
+            var recv = await client2.ReceivePacketOfTypeAsync(3);
             Shared.Serialization.PacketSerializer.TryDeserializeHeader(recv, out var header);
             Assert.Equal(expectedSeq, header.SequenceNumber);
             expectedSeq++;
@@ -521,7 +545,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var audio = CreatePacket(3, 20141, client1.ClientId, 1, targetTimestamp, new byte[] { 0 });
         await client1.SendAsync(audio);
 
-        var recv = await client2.ReceiveAsync();
+        var recv = await client2.ReceivePacketOfTypeAsync(3);
         Shared.Serialization.PacketSerializer.TryDeserializeHeader(recv, out var header);
         Assert.Equal(targetTimestamp, header.SendTimestamp);
     }
@@ -625,7 +649,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         // Send audio from client 1
         var audio = CreatePacket(3, 20151, client1.ClientId, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new byte[] { 1 });
         await client1.SendAsync(audio);
-        var recv = await client2.ReceiveAsync();
+        var recv = await client2.ReceivePacketOfTypeAsync(3);
         Assert.True(recv.Length > 0);
 
         // Disconnect client 1 abruptly (dispose socket)
@@ -680,7 +704,7 @@ public class Tier1Tests : IClassFixture<ServerFixture>
         var receiveTasks = new List<Task<byte[]>>();
         for (int i = 1; i < clientCount; i++)
         {
-            receiveTasks.Add(clients[i].ReceiveAsync(2000));
+            receiveTasks.Add(clients[i].ReceivePacketOfTypeAsync(3, 2000));
         }
 
         var results = await Task.WhenAll(receiveTasks);

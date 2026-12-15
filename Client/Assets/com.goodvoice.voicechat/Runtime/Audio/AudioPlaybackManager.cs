@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 
 namespace Client.Audio
@@ -18,11 +18,16 @@ namespace Client.Audio
             public CircularAudioClip Clip;
             public int         LatestAbsoluteIndex = -1;
             public ConcurrentQueue<(int absoluteIndex, float[] pcm)> FrameQueue = new();
-            public long        LastActivityTimeMs;
-            public bool        IsActive;
+            private long       _lastActivityTimeMs;
+            public long LastActivityTimeMs
+            {
+                get => Interlocked.Read(ref _lastActivityTimeMs);
+                set => Interlocked.Exchange(ref _lastActivityTimeMs, value);
+            }
+            public volatile bool IsActive;
             public int         LastPlayPos;     // track the last playback position for clearing silence
             public bool        IsBuffering = true;
-            public int         TargetDelayFrames = 10; // Start at 100ms
+            public int         TargetDelayFrames;
             public long        LastStarvationTimeMs;
         }
 
@@ -32,17 +37,87 @@ namespace Client.Audio
         private readonly int _clipFrames;        // ring-buffer length in frames (2 seconds)
         private readonly Transform _audioParent;
 
-        private readonly ConcurrentDictionary<int, RemoteStream> _streams = new();
-        private readonly Dictionary<int, float[]> _silenceArrays = new();
+        private readonly float _frameMs;
+        private readonly int _minTargetDelayFrames;
+        private readonly int _initialTargetDelayFrames;
+        private readonly int _maxTargetDelayFrames;
+        private readonly int _starvationStepFrames;
+        private readonly int _critLowDeltaFrames;
+        private readonly int _modLowDeltaFrames;
+        private readonly int _modHighDeltaFrames;
+        private readonly int _critHighDeltaFrames;
+        private readonly int _snapDeltaFrames;
 
-        private float[] GetSilenceArray(int length)
+        private readonly ConcurrentDictionary<int, RemoteStream> _streams = new();
+        // Fixed power-of-2 zero buffers (1..4096 floats) to clear AudioClip ranges with zero GC
+        private static readonly float[][] _zeroBuffers = CreateZeroBuffers();
+
+        private static float[][] CreateZeroBuffers()
         {
-            if (!_silenceArrays.TryGetValue(length, out var array))
+            var table = new float[13][]; // 2^0 = 1 up to 2^12 = 4096
+            for (int i = 0; i < table.Length; i++)
             {
-                array = new float[length];
-                _silenceArrays[length] = array;
+                table[i] = new float[1 << i];
             }
-            return array;
+            return table;
+        }
+
+        private void ClearClipRange(AudioClip clip, int startSampleFrame, int sampleFrameCount)
+        {
+            if (sampleFrameCount <= 0) return;
+
+            int remaining = sampleFrameCount;
+            int pos = startSampleFrame % _clipFrames;
+            while (remaining > 0)
+            {
+                int contiguous = Math.Min(remaining, _clipFrames - pos);
+                int maxFramesInChunk = Math.Min(contiguous, 4096 / _channels);
+                int pow = 0;
+                while ((1 << (pow + 1)) <= maxFramesInChunk * _channels && pow + 1 < _zeroBuffers.Length)
+                {
+                    pow++;
+                }
+                // Ensure chunk floats are a multiple of _channels
+                int chunkFloats = _zeroBuffers[pow].Length;
+                int chunkFrames = chunkFloats / _channels;
+                if (chunkFrames <= 0)
+                {
+                    chunkFrames = 1;
+                    chunkFloats = _channels;
+                }
+                if (chunkFrames > contiguous)
+                {
+                    // Find largest power-of-2 <= contiguous * _channels
+                    int targetFloats = contiguous * _channels;
+                    pow = 0;
+                    while ((1 << (pow + 1)) <= targetFloats && pow + 1 < _zeroBuffers.Length)
+                        pow++;
+                    chunkFloats = _zeroBuffers[pow].Length;
+                    chunkFrames = chunkFloats / _channels;
+                    if (chunkFrames <= 0) break;
+                }
+
+                clip.SetData(_zeroBuffers[pow], pos);
+                pos = (pos + chunkFrames) % _clipFrames;
+                remaining -= chunkFrames;
+            }
+        }
+
+        private void ClearClipWrap(AudioClip clip, int startPos, int endPos)
+        {
+            if (endPos == startPos) return;
+            if (endPos > startPos)
+            {
+                ClearClipRange(clip, startPos, endPos - startPos);
+            }
+            else
+            {
+                ClearClipRange(clip, startPos, _clipFrames - startPos);
+                if (endPos > 0)
+                {
+                    ClearClipRange(clip, 0, endPos);
+                }
+            }
         }
 
         /// <param name="sampleRate">e.g. 48000</param>
@@ -56,6 +131,19 @@ namespace Client.Audio
             _frameSizeInSamples = frameSizeInSamples;
             _clipFrames         = sampleRate * 2; // 2-second ring buffer per remote client
             _audioParent        = audioParent;
+
+            _frameMs = frameSizeInSamples * 1000f / sampleRate;
+            _minTargetDelayFrames     = Math.Max(2, (int)Math.Ceiling(30f / _frameMs));
+            _initialTargetDelayFrames = Math.Max(3, (int)Math.Ceiling(40f / _frameMs));
+            _maxTargetDelayFrames     = Math.Max(_initialTargetDelayFrames,
+                Math.Min(_clipFrames / (4 * _frameSizeInSamples), (int)Math.Ceiling(400f / _frameMs)));
+            _starvationStepFrames     = Math.Max(2, (int)Math.Ceiling(30f / _frameMs));
+
+            _critLowDeltaFrames  = Math.Max(2, (int)Math.Ceiling(40f / _frameMs));
+            _modLowDeltaFrames   = Math.Max(1, (int)Math.Ceiling(20f / _frameMs));
+            _modHighDeltaFrames  = Math.Max(1, (int)Math.Ceiling(20f / _frameMs));
+            _critHighDeltaFrames = Math.Max(2, (int)Math.Ceiling(40f / _frameMs));
+            _snapDeltaFrames     = Math.Max(6, (int)Math.Ceiling(120f / _frameMs));
         }
 
         /// <summary>
@@ -64,12 +152,54 @@ namespace Client.Audio
         /// </summary>
         public void EnqueueAudio(int clientId, int absoluteIndex, float[] pcmFloats)
         {
-            if (_streams.TryGetValue(clientId, out var s))
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var s = _streams.GetOrAdd(clientId, _ => new RemoteStream
             {
-                s.FrameQueue.Enqueue((absoluteIndex, pcmFloats));
-                s.LastActivityTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                s.IsActive = true;
+                LatestAbsoluteIndex  = -1,
+                TargetDelayFrames    = _initialTargetDelayFrames,
+                LastStarvationTimeMs = now,
+                IsBuffering          = true,
+                IsActive             = true
+            });
+
+            int maxQueue = _maxTargetDelayFrames + 10;
+            while (s.FrameQueue.Count >= maxQueue && s.FrameQueue.TryDequeue(out var dropped))
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(dropped.pcm);
             }
+
+            s.FrameQueue.Enqueue((absoluteIndex, pcmFloats));
+            s.LastActivityTimeMs = now;
+            s.IsActive = true;
+        }
+
+        private void EnsureStreamInitialized(int clientId, RemoteStream s)
+        {
+            if (s.Source != null && s.Clip != null) return;
+
+            var go = new GameObject($"VoiceStream_{clientId}");
+            go.transform.SetParent(_audioParent, false);
+
+            var source = go.AddComponent<AudioSource>();
+            source.spatialBlend = 0f; // 2D (non-spatial) voice
+            source.loop         = true;
+            source.volume       = 1f;
+            source.priority     = 0;  // Highest priority to prevent being stolen by sound effects
+
+            var circularClip = new CircularAudioClip(
+                _sampleRate,
+                _channels,
+                _frameSizeInSamples * _channels,
+                _clipFrames / _frameSizeInSamples,
+                $"VoiceClip_{clientId}"
+            );
+            circularClip.Clear();
+
+            source.clip = circularClip.AudioClip;
+            source.Pause();
+
+            s.Source = source;
+            s.Clip   = circularClip;
         }
 
         /// <summary>
@@ -82,7 +212,10 @@ namespace Client.Audio
             foreach (var kvp in _streams)
                 {
                     var s = kvp.Value;
-                    if (s.Source == null || s.Clip == null) continue;
+                    if (s.Source == null || s.Clip == null)
+                    {
+                        EnsureStreamInitialized(kvp.Key, s);
+                    }
 
                     long idleTime = now - s.LastActivityTimeMs;
                     if (idleTime > 1000) // 1 second timeout
@@ -110,8 +243,10 @@ namespace Client.Audio
                     {
                         while (s.FrameQueue.TryDequeue(out var item))
                         {
-                            s.Clip.Write(item.absoluteIndex, item.pcm);
-                            s.LatestAbsoluteIndex = item.absoluteIndex;
+                            if (s.Clip.Write(item.absoluteIndex, item.pcm) && item.absoluteIndex > s.LatestAbsoluteIndex)
+                            {
+                                s.LatestAbsoluteIndex = item.absoluteIndex;
+                            }
                             System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);
                         }
                     }
@@ -124,9 +259,7 @@ namespace Client.Audio
                     if (s.IsBuffering)
                     {
                         int bufferedInQueue = s.FrameQueue.Count * _frameSizeInSamples;
-                        // Buffer at least targetDelay + 2 extra frames to absorb initial network arrival jitter
-                        int minBufferingSamples = targetDelay + 2 * _frameSizeInSamples;
-                        if (bufferedInQueue >= minBufferingSamples)
+                        if (bufferedInQueue >= targetDelay)
                         {
                             int playPos = s.Source.timeSamples;
                             s.LastPlayPos = playPos;
@@ -143,8 +276,10 @@ namespace Client.Audio
                             // Drain all accumulated audio frames into the ring buffer
                             while (s.FrameQueue.TryDequeue(out var item))
                             {
-                                s.Clip.Write(item.absoluteIndex, item.pcm);
-                                s.LatestAbsoluteIndex = item.absoluteIndex;
+                                if (s.Clip.Write(item.absoluteIndex, item.pcm) && item.absoluteIndex > s.LatestAbsoluteIndex)
+                                {
+                                    s.LatestAbsoluteIndex = item.absoluteIndex;
+                                }
                                 System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);
                             }
 
@@ -170,22 +305,7 @@ namespace Client.Audio
                     // Clear audio that has just been played to prevent echoing on packet loss
                     if (s.Source.isPlaying && playPosVal != s.LastPlayPos)
                     {
-                        int startClear = s.LastPlayPos;
-                        int endClear = playPosVal;
-                        
-                        if (endClear > startClear)
-                        {
-                            s.Clip.AudioClip.SetData(GetSilenceArray((endClear - startClear) * _channels), startClear);
-                        }
-                        else
-                        {
-                            int len1 = _clipFrames - startClear;
-                            s.Clip.AudioClip.SetData(GetSilenceArray(len1 * _channels), startClear);
-                            if (endClear > 0)
-                            {
-                                s.Clip.AudioClip.SetData(GetSilenceArray(endClear * _channels), 0);
-                            }
-                        }
+                        ClearClipWrap(s.Clip.AudioClip, s.LastPlayPos, playPosVal);
                         s.LastPlayPos = playPosVal;
                     }
 
@@ -204,8 +324,7 @@ namespace Client.Audio
                     if (starved)
                     {
                         // Underflow: network jitter exceeded our buffer.
-                        // Increase target delay to prevent future lag, up to ~100 frames (1 second) for weak internets
-                        s.TargetDelayFrames = Math.Min(s.TargetDelayFrames + 4, 100);
+                        s.TargetDelayFrames = Math.Min(s.TargetDelayFrames + _starvationStepFrames, _maxTargetDelayFrames);
                         s.LastStarvationTimeMs = now;
 
                         s.Source.Pause();
@@ -216,20 +335,20 @@ namespace Client.Audio
                     }
                     else
                     {
-                        // Slowly recover latency if the network has been stable for 10 seconds
-                        if (s.TargetDelayFrames > 10 && (now - s.LastStarvationTimeMs) > 10000)
+                        // Slowly recover latency if the network has been stable for 4 seconds
+                        if (s.TargetDelayFrames > _minTargetDelayFrames && (now - s.LastStarvationTimeMs) > 4000)
                         {
                             s.TargetDelayFrames--;
-                            s.LastStarvationTimeMs = now; // reset timer so we decrease 1 frame every 10s if stable
+                            s.LastStarvationTimeMs = now;
                         }
                     }
 
                     // Pitch scaling and hard snap thresholds relative to targetDelay
-                    int critLowThreshold  = targetDelay - 4 * _frameSizeInSamples;
-                    int modLowThreshold   = targetDelay - 2 * _frameSizeInSamples;
-                    int modHighThreshold  = targetDelay + 2 * _frameSizeInSamples;
-                    int critHighThreshold = targetDelay + 4 * _frameSizeInSamples;
-                    int snapThreshold     = targetDelay + 10 * _frameSizeInSamples;
+                    int critLowThreshold  = targetDelay - _critLowDeltaFrames * _frameSizeInSamples;
+                    int modLowThreshold   = targetDelay - _modLowDeltaFrames * _frameSizeInSamples;
+                    int modHighThreshold  = targetDelay + _modHighDeltaFrames * _frameSizeInSamples;
+                    int critHighThreshold = targetDelay + _critHighDeltaFrames * _frameSizeInSamples;
+                    int snapThreshold     = targetDelay + _snapDeltaFrames * _frameSizeInSamples;
 
                     // Lag correction (hard snap):
                     // If latency builds up too high (lag > snapThreshold), bring the write pointer back close to the playhead.
@@ -238,21 +357,7 @@ namespace Client.Audio
                         int newWritePos = (playPosVal + targetDelay) % _clipFrames;
 
                         // Clear the gap between the playhead and the new write pointer with silence
-                        int start = playPosVal;
-                        int end = newWritePos;
-                        if (end > start)
-                        {
-                            s.Clip.AudioClip.SetData(GetSilenceArray((end - start) * _channels), start);
-                        }
-                        else
-                        {
-                            int len1 = _clipFrames - start;
-                            s.Clip.AudioClip.SetData(GetSilenceArray(len1 * _channels), start);
-                            if (end > 0)
-                            {
-                                s.Clip.AudioClip.SetData(GetSilenceArray(end * _channels), 0);
-                            }
-                        }
+                        ClearClipWrap(s.Clip.AudioClip, playPosVal, newWritePos);
 
                         // Align the next frame to newWritePos
                         int targetLocalIndex = newWritePos / _frameSizeInSamples;
@@ -301,46 +406,20 @@ namespace Client.Audio
         /// </summary>
         public void AddClient(int clientId)
         {
-            if (_streams.ContainsKey(clientId)) return;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var stream = _streams.GetOrAdd(clientId, _ => new RemoteStream
+            {
+                LatestAbsoluteIndex  = -1,
+                LastActivityTimeMs   = now,
+                IsActive             = true,
+                LastPlayPos          = 0,
+                IsBuffering          = true,
+                TargetDelayFrames    = _initialTargetDelayFrames,
+                LastStarvationTimeMs = now
+            });
 
-                var go = new GameObject($"VoiceStream_{clientId}");
-                go.transform.SetParent(_audioParent, false);
-
-                var source = go.AddComponent<AudioSource>();
-                source.spatialBlend = 0f; // 2D (non-spatial) voice
-                source.loop         = true;
-                source.volume       = 1f;
-                source.priority     = 0;  // Highest priority to prevent being stolen by sound effects
-
-                // Circular audio clip wraps the Unity AudioClip to handle out-of-order writes
-                var circularClip = new CircularAudioClip(
-                    _sampleRate,
-                    _channels,
-                    _frameSizeInSamples * _channels, // segDataLen (total floats)
-                    _clipFrames / _frameSizeInSamples, // segCount
-                    $"VoiceClip_{clientId}"
-                );
-
-                // Pre-fill with silence so Play() doesn't pop
-                circularClip.Clear();
-
-                source.clip = circularClip.AudioClip;
-                source.Pause();
-
-                _streams[clientId] = new RemoteStream
-                {
-                    Source        = source,
-                    Clip          = circularClip,
-                    LatestAbsoluteIndex = -1,
-                    LastActivityTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    IsActive      = true,
-                    LastPlayPos   = 0,
-                    IsBuffering   = true,
-                    TargetDelayFrames = 10,
-                    LastStarvationTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-                };
-
-                Debug.Log($"[AudioPlaybackManager] Added playback stream for client {clientId}");
+            EnsureStreamInitialized(clientId, stream);
+            Debug.Log($"[AudioPlaybackManager] Added playback stream for client {clientId}");
         }
 
         /// <summary>
@@ -349,8 +428,11 @@ namespace Client.Audio
         public void RemoveClient(int clientId)
         {
             if (!_streams.TryRemove(clientId, out var stream)) return;
-            stream.Source.Stop();
-            UnityEngine.Object.Destroy(stream.Source.gameObject);
+            if (stream.Source != null)
+            {
+                stream.Source.Stop();
+                UnityEngine.Object.Destroy(stream.Source.gameObject);
+            }
             while (stream.FrameQueue.TryDequeue(out var item))
             {
                 System.Buffers.ArrayPool<float>.Shared.Return(item.pcm);

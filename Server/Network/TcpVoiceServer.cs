@@ -119,11 +119,10 @@ namespace Server.Network
                     if (!await ReadExactAsync(stream, packetBuf, 0, (int)msgLen, ct)) break;
 
                     long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    _packetRouter.RoutePacket(packetBuf, (int)msgLen, remoteEP, sendChannel, ts);
+                    int routedClientId = _packetRouter.RoutePacket(packetBuf, (int)msgLen, remoteEP, sendChannel, ts);
 
-                    // Track client ID for cleanup (bytes 8-11 = ClientId in header)
-                    if (knownClientId == -1 && msgLen >= 12)
-                        knownClientId = BinaryPrimitives.ReadInt32LittleEndian(packetBuf.AsSpan(8, 4));
+                    if (knownClientId == -1 && routedClientId > 0)
+                        knownClientId = routedClientId;
                 }
             }
             catch (OperationCanceledException) { }
@@ -134,6 +133,7 @@ namespace Server.Network
                 ArrayPool<byte>.Shared.Return(packetBuf);
                 if (knownClientId != -1)
                     _roomManager.UnregisterClient(knownClientId, sendChannel);
+                sendChannel.Dispose();
                 tcp.Dispose();
                 Console.WriteLine($"[TCP] Client {remoteEP} disconnected.");
             }

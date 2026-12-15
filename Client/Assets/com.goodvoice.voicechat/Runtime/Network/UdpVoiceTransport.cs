@@ -36,9 +36,10 @@ namespace Client.Network
         private IPEndPoint      _serverEP;
         private CancellationTokenSource _cts;
         private TaskCompletionSource<bool> _handshakeTcs;
-        private uint  _outSeq;
+        private int   _audioSeq;
         private long  _lastHandshakeMs;
         private readonly byte[] _sendBuffer = new byte[MaxPacketSize];
+        private readonly object _sendLock = new object();
 
         public UdpVoiceTransport(string host, int port, int clientId)
         {
@@ -50,18 +51,32 @@ namespace Client.Network
             try
             {
                 var addrs = await Dns.GetHostAddressesAsync(_host);
-                _serverEP = new IPEndPoint(addrs[0], _port);
-                _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                var ip = Array.Find(addrs, a => a.AddressFamily == AddressFamily.InterNetwork) ?? addrs[0];
+                _serverEP = new IPEndPoint(ip, _port);
+                _socket = new Socket(_serverEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
                 _socket.ReceiveBufferSize = 512 * 1024;
                 _socket.SendBufferSize    = 512 * 1024;
-                _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+                try { _socket.IOControl((IOControlCode)(-1744830452), new byte[] { 0 }, null); } catch { }
+#endif
+                _socket.Bind(new IPEndPoint(_serverEP.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
                 _cts = new CancellationTokenSource();
                 _handshakeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
-                await SendHandshakeAsync(metadata);
 
-                var timeoutTask = Task.Delay(5000, ct);
-                if (await Task.WhenAny(_handshakeTcs.Task, timeoutTask) == timeoutTask)
+                const int totalTimeoutMs = 5000;
+                const int retryIntervalMs = 500;
+                int elapsedMs = 0;
+                while (elapsedMs < totalTimeoutMs && !_handshakeTcs.Task.IsCompleted)
+                {
+                    await SendHandshakeAsync(metadata);
+                    var delayTask = Task.Delay(retryIntervalMs, ct);
+                    if (await Task.WhenAny(_handshakeTcs.Task, delayTask) == _handshakeTcs.Task)
+                        break;
+                    elapsedMs += retryIntervalMs;
+                }
+
+                if (!_handshakeTcs.Task.IsCompleted)
                 {
                     Disconnect();
                     throw new TimeoutException("Handshake timed out.");
@@ -83,7 +98,7 @@ namespace Client.Network
             if (len > MaxPacketSize) len = MaxPacketSize; // Simple bounds check
             byte[] buf = new byte[len];
             int payloadLen = len - HeaderSize;
-            WriteHeader(buf, 2, roomId, ClientId, _outSeq++, NowMs(), payloadLen);
+            WriteHeader(buf, 2, roomId, ClientId, 0, NowMs(), payloadLen);
             System.Buffer.BlockCopy(metadataBytes, 0, buf, HeaderSize, payloadLen);
             TrySend(buf, len);
         }
@@ -92,16 +107,20 @@ namespace Client.Network
         {
             if (!IsConnected) return;
             if (HeaderSize + len > _sendBuffer.Length) return;
-            WriteHeader(_sendBuffer, 3, RoomId, ClientId, _outSeq++, NowMs(), len);
-            Buffer.BlockCopy(opus, 0, _sendBuffer, HeaderSize, len);
-            TrySend(_sendBuffer, HeaderSize + len);
+            uint seq = unchecked((uint)Interlocked.Increment(ref _audioSeq));
+            lock (_sendLock)
+            {
+                WriteHeader(_sendBuffer, 3, RoomId, ClientId, seq, NowMs(), len);
+                Buffer.BlockCopy(opus, 0, _sendBuffer, HeaderSize, len);
+                TrySend(_sendBuffer, HeaderSize + len);
+            }
         }
 
         public void SendHeartbeat()
         {
             if (!IsConnected) return;
             byte[] buf = new byte[HeaderSize];
-            WriteHeader(buf, 4, RoomId, ClientId, _outSeq++, NowMs(), 0);
+            WriteHeader(buf, 4, RoomId, ClientId, 0, NowMs(), 0);
             TrySend(buf, buf.Length);
         }
 
@@ -117,7 +136,7 @@ namespace Client.Network
             _lastHandshakeMs = NowMs();
             byte[] metadataBytes = System.Text.Encoding.UTF8.GetBytes(metadata ?? string.Empty);
             byte[] buf = new byte[HeaderSize + metadataBytes.Length];
-            WriteHeader(buf, 1, 0, 0, 0, _lastHandshakeMs, metadataBytes.Length);
+            WriteHeader(buf, 1, 0, ClientId, 0, _lastHandshakeMs, metadataBytes.Length);
             System.Buffer.BlockCopy(metadataBytes, 0, buf, HeaderSize, metadataBytes.Length);
             await _socket.SendToAsync(new ArraySegment<byte>(buf), SocketFlags.None, _serverEP);
         }
@@ -125,7 +144,7 @@ namespace Client.Network
         private async Task ReceiveLoopAsync(CancellationToken ct)
         {
             byte[] buf = new byte[MaxPacketSize];
-            EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+            EndPoint remote = new IPEndPoint(_serverEP.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
             while (!ct.IsCancellationRequested)
             {
                 try
@@ -134,7 +153,18 @@ namespace Client.Network
                     ProcessPacket(buf, r.ReceivedBytes);
                 }
                 catch (OperationCanceledException) { break; }
-                catch (SocketException ex) { if (!ct.IsCancellationRequested) Debug.LogWarning($"[UdpTransport] Recv: {ex.Message}"); break; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException ex)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (ex.SocketErrorCode == SocketError.OperationAborted ||
+                        ex.SocketErrorCode == SocketError.Interrupted ||
+                        ex.SocketErrorCode == SocketError.NotSocket)
+                    {
+                        break;
+                    }
+                    Debug.LogWarning($"[UdpTransport] Transient recv error ({ex.SocketErrorCode}): {ex.Message}");
+                }
                 catch (Exception ex) { Debug.LogError($"[UdpTransport] Recv error: {ex.Message}"); }
             }
             IsConnected = false;

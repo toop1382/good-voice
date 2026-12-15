@@ -46,6 +46,11 @@ namespace Server.Network
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             _socket.ReceiveBufferSize = 1024 * 1024 * 8;
             _socket.SendBufferSize    = 1024 * 1024 * 8;
+            if (OperatingSystem.IsWindows())
+            {
+                const int SIO_UDP_CONNRESET = -1744830452;
+                try { _socket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0 }, null); } catch { }
+            }
 
             var opts = new UnboundedChannelOptions { SingleWriter = true, AllowSynchronousContinuations = false };
             _packetChannel = Channel.CreateUnbounded<InboundPacket>(opts);

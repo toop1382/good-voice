@@ -14,7 +14,8 @@ namespace Client.Diagnostics
         private const int WindowSize = 100;
         private long _minSeq = -1;
         private long _maxSeq = -1;
-        private readonly HashSet<long> _receivedSeqs = new();
+        private readonly long[] _ring = new long[WindowSize];
+        private readonly bool[] _ringValid = new bool[WindowSize];
 
         public void RecordPacket(long seq)
         {
@@ -22,34 +23,46 @@ namespace Client.Diagnostics
             {
                 _minSeq = seq;
                 _maxSeq = seq;
-                _receivedSeqs.Add(seq);
+                int idx = (int)(((seq % WindowSize) + WindowSize) % WindowSize);
+                _ring[idx] = seq;
+                _ringValid[idx] = true;
                 return;
             }
 
             if (seq > _maxSeq)
             {
                 _maxSeq = seq;
-                _receivedSeqs.Add(seq);
-                // Evict sequences older than the sliding window
-                _receivedSeqs.RemoveWhere(s => s <= _maxSeq - WindowSize);
+                int idx = (int)(((seq % WindowSize) + WindowSize) % WindowSize);
+                _ring[idx] = seq;
+                _ringValid[idx] = true;
             }
-            else if (seq >= _maxSeq - WindowSize && seq >= _minSeq)
+            else if (seq > _maxSeq - WindowSize && seq >= _minSeq)
             {
-                _receivedSeqs.Add(seq);
+                int idx = (int)(((seq % WindowSize) + WindowSize) % WindowSize);
+                _ring[idx] = seq;
+                _ringValid[idx] = true;
             }
         }
 
         public float GetPacketLossPercent()
         {
             if (_maxSeq == -1) return 0f;
-            
+
             long range = _maxSeq - _minSeq + 1;
             long expected = Math.Min(range, WindowSize);
-            long received = _receivedSeqs.Count;
-            
+            long minValid = _maxSeq - WindowSize + 1;
+            long received = 0;
+            for (int i = 0; i < WindowSize; i++)
+            {
+                if (_ringValid[i] && _ring[i] >= minValid && _ring[i] <= _maxSeq)
+                {
+                    received++;
+                }
+            }
+
             long lost = expected - received;
             if (lost < 0) lost = 0;
-            
+
             return 100f * lost / expected;
         }
     }
@@ -197,6 +210,12 @@ namespace Client.Diagnostics
             InputLevelRms = (float)Math.Sqrt(sumSq / pcm.Length);
         }
 
+        /// <summary>Record a pre-computed RMS audio level [0..1].</summary>
+        public void RecordInputLevelRms(float rms)
+        {
+            InputLevelRms = rms;
+        }
+
         /// <summary>Removes a client's tracked diagnostic stats when they disconnect/timeout.</summary>
         public void RemoveClient(int clientId)
         {
@@ -225,12 +244,12 @@ namespace Client.Diagnostics
             double elapsed = (nowMs - _lastBandwidthResetMs) / 1000.0;
             if (elapsed < 0.001) return;
 
-            SendKbps = (float)(_bytesSentThisSecond * 8 / elapsed / 1000.0);
-            RecvKbps = (float)(_bytesReceivedThisSecond * 8 / elapsed / 1000.0);
-
-            System.Threading.Interlocked.Exchange(ref _bytesSentThisSecond, 0);
-            System.Threading.Interlocked.Exchange(ref _bytesReceivedThisSecond, 0);
+            long sent = System.Threading.Interlocked.Exchange(ref _bytesSentThisSecond, 0);
+            long recv = System.Threading.Interlocked.Exchange(ref _bytesReceivedThisSecond, 0);
             _lastBandwidthResetMs = nowMs;
+
+            SendKbps = (float)(sent * 8 / elapsed / 1000.0);
+            RecvKbps = (float)(recv * 8 / elapsed / 1000.0);
         }
 
         private static double Average(ConcurrentQueue<double> queue)

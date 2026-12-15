@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
@@ -37,12 +38,13 @@ namespace Client.Network
         private readonly string _url; // e.g. "ws://127.0.0.1:50007/voice/"
         private ClientWebSocket      _ws;
         private CancellationTokenSource _cts;
-        private readonly ConcurrentQueue<byte[]> _sendQueue = new();
+        private readonly ConcurrentQueue<(byte[] buf, int length)> _sendQueue = new();
         private readonly SemaphoreSlim _queueSignal = new(0);
         private Task _sendLoopTask;
         private TaskCompletionSource<bool> _handshakeTcs;
-        private uint  _outSeq;
+        private int   _audioSeq;
         private long  _lastHandshakeMs;
+        private const int MaxQueueSize = 12;
 
         public WebSocketVoiceTransport(string host, int port, int clientId)
         {
@@ -56,7 +58,11 @@ namespace Client.Network
             {
                  _ws = new ClientWebSocket();
                  _ws.Options.SetBuffer(receiveBufferSize: 256 * 1024, sendBufferSize: 256 * 1024);
-                 await _ws.ConnectAsync(new Uri(_url), ct);
+                 using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                 {
+                     connectCts.CancelAfter(5000);
+                     await _ws.ConnectAsync(new Uri(_url), connectCts.Token);
+                 }
                  _cts = new CancellationTokenSource();
                  _handshakeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                  IsConnected = true;
@@ -82,48 +88,34 @@ namespace Client.Network
         {
             RoomId = roomId;
             byte[] metadataBytes = System.Text.Encoding.UTF8.GetBytes(metadata ?? string.Empty);
-            byte[] buf = new byte[HeaderSize + metadataBytes.Length];
-            WriteHeader(buf, 2, roomId, ClientId, _outSeq++, NowMs(), metadataBytes.Length);
-            Buffer.BlockCopy(metadataBytes, 0, buf, HeaderSize, metadataBytes.Length);
-            TrySend(buf, buf.Length);
+            EnqueuePacket(2, roomId, ClientId, 0, NowMs(), metadataBytes, 0, metadataBytes.Length);
         }
 
         public void SendAudio(byte[] opus, int len)
         {
             if (!IsConnected) return;
-            byte[] buf = new byte[HeaderSize + len];
-            WriteHeader(buf, 3, RoomId, ClientId, _outSeq++, NowMs(), len);
-            Buffer.BlockCopy(opus, 0, buf, HeaderSize, len);
-            TrySend(buf, buf.Length);
+            uint seq = unchecked((uint)Interlocked.Increment(ref _audioSeq));
+            EnqueuePacket(3, RoomId, ClientId, seq, NowMs(), opus, 0, len);
         }
 
         public void SendHeartbeat()
         {
             if (!IsConnected) return;
-            byte[] buf = new byte[HeaderSize];
-            WriteHeader(buf, 4, RoomId, ClientId, _outSeq++, NowMs(), 0);
-            TrySend(buf, buf.Length);
+            EnqueuePacket(4, RoomId, ClientId, 0, NowMs(), null, 0, 0);
         }
 
         public void Disconnect()
         {
             IsConnected = false;
             _cts?.Cancel();
-            try
-            {
-                if (_ws?.State == WebSocketState.Open)
-                    _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
-                       .GetAwaiter().GetResult();
-            }
-            catch { }
+            try { _ws?.Abort(); } catch { }
         }
 
         private void SendHandshake(string metadata)
         {
             _lastHandshakeMs = NowMs();
-            byte[] buf = new byte[HeaderSize];
-            WriteHeader(buf, 1, 0, 0, 0, _lastHandshakeMs, 0);
-            TrySend(buf, HeaderSize);
+            byte[] metadataBytes = System.Text.Encoding.UTF8.GetBytes(metadata ?? string.Empty);
+            EnqueuePacket(1, 0, ClientId, 0, _lastHandshakeMs, metadataBytes, 0, metadataBytes.Length);
         }
 
         private async Task ReceiveLoopAsync(CancellationToken ct)
@@ -206,22 +198,33 @@ namespace Client.Network
             }
         }
 
-        private void TrySend(byte[] data, int len)
+        private void EnqueuePacket(int type, int room, int client, uint seq, long ts, byte[] payload, int payloadOffset, int payloadLen)
         {
             if (!IsConnected || _ws?.State != WebSocketState.Open) return;
- 
-            byte[] copy = new byte[len];
-            Buffer.BlockCopy(data, 0, copy, 0, len);
- 
-            if (_sendQueue.Count >= 100)
+
+            int totalLen = HeaderSize + payloadLen;
+            byte[] copy = ArrayPool<byte>.Shared.Rent(totalLen);
+            WriteHeader(copy.AsSpan(0, HeaderSize), type, room, client, seq, ts, payloadLen);
+            if (payloadLen > 0 && payload != null)
             {
-                _sendQueue.TryDequeue(out _);
+                Buffer.BlockCopy(payload, payloadOffset, copy, HeaderSize, payloadLen);
             }
- 
-            _sendQueue.Enqueue(copy);
-            try { _queueSignal.Release(); } catch (ObjectDisposedException) { }
+
+            bool dropped = _sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem);
+            if (dropped && oldItem.buf != null)
+            {
+                ArrayPool<byte>.Shared.Return(oldItem.buf);
+            }
+
+            _sendQueue.Enqueue((copy, totalLen));
+            if (!dropped)
+            {
+                try { _queueSignal.Release(); }
+                catch (ObjectDisposedException) { }
+                catch (SemaphoreFullException) { }
+            }
         }
- 
+
         private async Task SendLoopAsync(CancellationToken ct)
         {
             try
@@ -229,10 +232,17 @@ namespace Client.Network
                 while (!ct.IsCancellationRequested && IsConnected && _ws?.State == WebSocketState.Open)
                 {
                     await _queueSignal.WaitAsync(ct);
-                    if (_sendQueue.TryDequeue(out byte[] data))
+                    if (_sendQueue.TryDequeue(out var item))
                     {
-                        await _ws.SendAsync(new ArraySegment<byte>(data),
-                            WebSocketMessageType.Binary, endOfMessage: true, ct);
+                        try
+                        {
+                            await _ws.SendAsync(new ArraySegment<byte>(item.buf, 0, item.length),
+                                WebSocketMessageType.Binary, endOfMessage: true, ct);
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(item.buf);
+                        }
                     }
                 }
             }
@@ -245,18 +255,28 @@ namespace Client.Network
             }
         }
 
-        private static void WriteHeader(byte[] buf, int type, int room, int client, uint seq, long ts, int payloadLen)
+        private static void WriteHeader(Span<byte> buf, int type, int room, int client, uint seq, long ts, int payloadLen)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(0, 4),  type);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4),  room);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(8, 4),  client);
-            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(12, 4), seq);
-            BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(16, 8), ts);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(24, 4), payloadLen);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(0, 4),  type);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(4, 4),  room);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(8, 4),  client);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.Slice(12, 4), seq);
+            BinaryPrimitives.WriteInt64LittleEndian(buf.Slice(16, 8), ts);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(24, 4), payloadLen);
         }
 
         private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-         public void Dispose() { Disconnect(); _cts?.Dispose(); _ws?.Dispose(); _queueSignal.Dispose(); }
+         public void Dispose()
+         {
+             Disconnect();
+             while (_sendQueue.TryDequeue(out var item))
+             {
+                 if (item.buf != null) ArrayPool<byte>.Shared.Return(item.buf);
+             }
+             _cts?.Dispose();
+             _ws?.Dispose();
+             _queueSignal.Dispose();
+         }
     }
 }

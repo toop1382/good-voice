@@ -154,10 +154,10 @@ namespace Server.Network
                         if (length < 1) continue;
 
                         long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                        _packetRouter.RoutePacket(buf, length, remoteEP!, sendChannel, ts);
+                        int routedClientId = _packetRouter.RoutePacket(buf, length, remoteEP!, sendChannel, ts);
 
-                        if (knownClientId == -1 && length >= 12)
-                            knownClientId = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(8, 4));
+                        if (knownClientId == -1 && routedClientId > 0)
+                            knownClientId = routedClientId;
                     }
                 }
                 finally
@@ -165,6 +165,7 @@ namespace Server.Network
                     ArrayPool<byte>.Shared.Return(buf);
                     if (knownClientId != -1)
                         _roomManager.UnregisterClient(knownClientId, sendChannel);
+                    sendChannel.Dispose();
                 }
             }
             catch (OperationCanceledException) { }

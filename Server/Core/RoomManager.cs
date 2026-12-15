@@ -92,6 +92,12 @@ namespace Server.Core
             {
                 if (session.RoomId != 0) LeaveRoom(session);
 
+                if (roomId == 0)
+                {
+                    joinedRoom = null;
+                    return true;
+                }
+
                 joinedRoom = GetOrCreateRoom(roomId);
                 if (joinedRoom.TryAdd(session))
                 {

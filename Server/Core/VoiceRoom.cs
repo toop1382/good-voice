@@ -61,7 +61,7 @@ namespace Server.Core
                 roomId: RoomId,
                 clientId: joinedSession.ClientId,
                 sequenceNumber: 0,
-                sendTimestamp: DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,
+                sendTimestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 payloadLength: metadataBytes.Length
             );
 
@@ -81,7 +81,7 @@ namespace Server.Core
                 roomId: RoomId,
                 clientId: clientId,
                 sequenceNumber: 0,
-                sendTimestamp: DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,
+                sendTimestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 payloadLength: 0
             );
 
@@ -108,7 +108,7 @@ namespace Server.Core
                     roomId: RoomId,
                     clientId: existingClient.ClientId,
                     sequenceNumber: 0,
-                    sendTimestamp: DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,
+                    sendTimestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     payloadLength: metadataBytes.Length
                 );
 

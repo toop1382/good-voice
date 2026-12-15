@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
@@ -17,11 +18,11 @@ namespace Server.Core
     public sealed class TcpSendChannel : ISendChannel, IDisposable
     {
         private readonly NetworkStream _stream;
-        private readonly ConcurrentQueue<byte[]> _sendQueue = new();
+        private readonly ConcurrentQueue<(byte[] buf, int length)> _sendQueue = new();
         private readonly SemaphoreSlim _queueSignal = new(0);
         private readonly CancellationTokenSource _cts = new();
         private volatile bool _alive = true;
-        private const int MaxQueueSize = 50;
+        private const int MaxQueueSize = 12;
 
         public string Protocol => "TCP";
         public bool IsAlive => _alive && _stream.Socket.Connected;
@@ -36,22 +37,27 @@ namespace Server.Core
         {
             if (!_alive) return;
 
-            byte[] copy = new byte[length];
-            Buffer.BlockCopy(data, offset, copy, 0, length);
+            int frameLen = 4 + length;
+            byte[] frame = ArrayPool<byte>.Shared.Rent(frameLen);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)length);
+            Buffer.BlockCopy(data, offset, frame, 4, length);
 
-            if (_sendQueue.Count >= MaxQueueSize)
+            bool dropped = false;
+            if (_sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem))
             {
-                // Drop oldest packet
-                _sendQueue.TryDequeue(out _);
+                dropped = true;
+                if (oldItem.buf != null) ArrayPool<byte>.Shared.Return(oldItem.buf);
             }
 
-            _sendQueue.Enqueue(copy);
-            try
+            _sendQueue.Enqueue((frame, frameLen));
+            if (!dropped)
             {
-                _queueSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
+                try
+                {
+                    _queueSignal.Release();
+                }
+                catch (ObjectDisposedException) { }
+                catch (SemaphoreFullException) { }
             }
         }
 
@@ -63,12 +69,16 @@ namespace Server.Core
                 while (!ct.IsCancellationRequested && IsAlive)
                 {
                     await _queueSignal.WaitAsync(ct);
-                    if (_sendQueue.TryDequeue(out byte[]? data))
+                    if (_sendQueue.TryDequeue(out var item))
                     {
-                        byte[] frame = new byte[4 + data.Length];
-                        BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)data.Length);
-                        Buffer.BlockCopy(data, 0, frame, 4, data.Length);
-                        await _stream.WriteAsync(frame, 0, frame.Length, ct);
+                        try
+                        {
+                            await _stream.WriteAsync(item.buf, 0, item.length, ct);
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(item.buf);
+                        }
                     }
                 }
             }
@@ -82,6 +92,10 @@ namespace Server.Core
         {
             _alive = false;
             _cts.Cancel();
+            while (_sendQueue.TryDequeue(out var item))
+            {
+                if (item.buf != null) ArrayPool<byte>.Shared.Return(item.buf);
+            }
             try { _queueSignal.Dispose(); } catch { }
             try { _cts.Dispose(); } catch { }
         }

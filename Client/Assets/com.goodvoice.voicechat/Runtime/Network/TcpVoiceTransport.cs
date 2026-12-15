@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
@@ -40,14 +41,12 @@ namespace Client.Network
         private NetworkStream   _stream;
         private CancellationTokenSource _cts;
         private TaskCompletionSource<bool> _handshakeTcs;
-        private uint  _outSeq;
+        private int   _audioSeq;
         private long  _lastHandshakeMs;
-        private readonly ConcurrentQueue<byte[]> _sendQueue = new();
+        private readonly ConcurrentQueue<(byte[] buf, int length)> _sendQueue = new();
         private readonly SemaphoreSlim _queueSignal = new(0);
         private Task _sendLoopTask;
-
-        // Pre-allocated length prefix buffer
-        private readonly byte[] _lenBuf = new byte[4];
+        private const int MaxQueueSize = 12;
 
         public TcpVoiceTransport(string host, int port, int clientId)
         {
@@ -94,27 +93,20 @@ namespace Client.Network
         {
             RoomId = roomId;
             byte[] metadataBytes = System.Text.Encoding.UTF8.GetBytes(metadata ?? string.Empty);
-            byte[] buf = new byte[HeaderSize + metadataBytes.Length];
-            WriteHeader(buf, 2, roomId, ClientId, _outSeq++, NowMs(), metadataBytes.Length);
-            Buffer.BlockCopy(metadataBytes, 0, buf, HeaderSize, metadataBytes.Length);
-            TrySendFramed(buf, buf.Length);
+            EnqueuePacket(2, roomId, ClientId, 0, NowMs(), metadataBytes, 0, metadataBytes.Length);
         }
 
         public void SendAudio(byte[] opus, int len)
         {
             if (!IsConnected) return;
-            byte[] buf = new byte[HeaderSize + len];
-            WriteHeader(buf, 3, RoomId, ClientId, _outSeq++, NowMs(), len);
-            Buffer.BlockCopy(opus, 0, buf, HeaderSize, len); // payload starts right after 28-byte header
-            TrySendFramed(buf, HeaderSize + len);
+            uint seq = unchecked((uint)Interlocked.Increment(ref _audioSeq));
+            EnqueuePacket(3, RoomId, ClientId, seq, NowMs(), opus, 0, len);
         }
 
         public void SendHeartbeat()
         {
             if (!IsConnected) return;
-            byte[] buf = new byte[HeaderSize];
-            WriteHeader(buf, 4, RoomId, ClientId, _outSeq++, NowMs(), 0);
-            TrySendFramed(buf, buf.Length);
+            EnqueuePacket(4, RoomId, ClientId, 0, NowMs(), null, 0, 0);
         }
 
         public void Disconnect()
@@ -128,10 +120,7 @@ namespace Client.Network
         {
             _lastHandshakeMs = NowMs();
             byte[] metadataBytes = System.Text.Encoding.UTF8.GetBytes(metadata ?? string.Empty);
-            byte[] buf = new byte[HeaderSize + metadataBytes.Length];
-            WriteHeader(buf, 1, 0, 0, _outSeq++, _lastHandshakeMs, metadataBytes.Length);
-            System.Buffer.BlockCopy(metadataBytes, 0, buf, HeaderSize, metadataBytes.Length);
-            TrySendFramed(buf, buf.Length);
+            EnqueuePacket(1, 0, ClientId, 0, _lastHandshakeMs, metadataBytes, 0, metadataBytes.Length);
         }
 
         private async Task ReceiveLoopAsync(CancellationToken ct)
@@ -216,23 +205,35 @@ namespace Client.Network
             }
         }
 
-         private void TrySendFramed(byte[] data, int length)
+         private void EnqueuePacket(int type, int room, int client, uint seq, long ts, byte[] payload, int payloadOffset, int payloadLen)
          {
              if (!IsConnected || _stream == null) return;
- 
-             byte[] frame = new byte[4 + length];
-             BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)length);
-             Buffer.BlockCopy(data, 0, frame, 4, length);
- 
-             if (_sendQueue.Count >= 100)
+
+             int packetLen = HeaderSize + payloadLen;
+             int frameLen = 4 + packetLen;
+             byte[] frame = ArrayPool<byte>.Shared.Rent(frameLen);
+             BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(0, 4), (uint)packetLen);
+             WriteHeader(frame.AsSpan(4, HeaderSize), type, room, client, seq, ts, payloadLen);
+             if (payloadLen > 0 && payload != null)
              {
-                 _sendQueue.TryDequeue(out _);
+                 Buffer.BlockCopy(payload, payloadOffset, frame, 4 + HeaderSize, payloadLen);
              }
- 
-             _sendQueue.Enqueue(frame);
-             try { _queueSignal.Release(); } catch (ObjectDisposedException) { }
+
+             bool dropped = _sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem);
+             if (dropped && oldItem.buf != null)
+             {
+                 ArrayPool<byte>.Shared.Return(oldItem.buf);
+             }
+
+             _sendQueue.Enqueue((frame, frameLen));
+             if (!dropped)
+             {
+                 try { _queueSignal.Release(); }
+                 catch (ObjectDisposedException) { }
+                 catch (SemaphoreFullException) { }
+             }
          }
- 
+
          private async Task SendLoopAsync(CancellationToken ct)
          {
              try
@@ -240,9 +241,16 @@ namespace Client.Network
                  while (!ct.IsCancellationRequested && IsConnected && _stream != null)
                  {
                      await _queueSignal.WaitAsync(ct);
-                     if (_sendQueue.TryDequeue(out byte[] frame))
+                     if (_sendQueue.TryDequeue(out var item))
                      {
-                         await _stream.WriteAsync(frame, 0, frame.Length, ct);
+                         try
+                         {
+                             await _stream.WriteAsync(item.buf, 0, item.length, ct);
+                         }
+                         finally
+                         {
+                             ArrayPool<byte>.Shared.Return(item.buf);
+                         }
                      }
                  }
              }
@@ -255,16 +263,14 @@ namespace Client.Network
              }
          }
 
-        private void TrySend(byte[] data) => TrySendFramed(data, data.Length);
-
-        private static void WriteHeader(byte[] buf, int type, int room, int client, uint seq, long ts, int payloadLen)
+        private static void WriteHeader(Span<byte> buf, int type, int room, int client, uint seq, long ts, int payloadLen)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(0, 4),  type);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4),  room);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(8, 4),  client);
-            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(12, 4), seq);
-            BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(16, 8), ts);
-            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(24, 4), payloadLen);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(0, 4),  type);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(4, 4),  room);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(8, 4),  client);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.Slice(12, 4), seq);
+            BinaryPrimitives.WriteInt64LittleEndian(buf.Slice(16, 8), ts);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.Slice(24, 4), payloadLen);
         }
 
         private static async Task<bool> ReadExactAsync(NetworkStream s, byte[] buf, int count, CancellationToken ct)
@@ -281,6 +287,16 @@ namespace Client.Network
 
         private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-         public void Dispose() { Disconnect(); _cts?.Dispose(); _tcp?.Dispose(); _queueSignal?.Dispose(); }
+         public void Dispose()
+         {
+             Disconnect();
+             while (_sendQueue.TryDequeue(out var item))
+             {
+                 if (item.buf != null) ArrayPool<byte>.Shared.Return(item.buf);
+             }
+             _cts?.Dispose();
+             _tcp?.Dispose();
+             _queueSignal?.Dispose();
+         }
     }
 }

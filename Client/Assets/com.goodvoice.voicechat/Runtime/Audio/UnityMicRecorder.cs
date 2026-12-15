@@ -148,6 +148,13 @@ namespace Client.Audio
             int available = (writeSample - _lastReadSample + _clipTotalSamples) % _clipTotalSamples;
             int frameSamples = _micFrameSize * _clipChannels;
 
+            // Cap catch-up burst after Unity frame hitches so stale delayed audio is skipped
+            if (available > frameSamples * 8)
+            {
+                _lastReadSample = (writeSample - frameSamples * 2 + _clipTotalSamples) % _clipTotalSamples;
+                available = (writeSample - _lastReadSample + _clipTotalSamples) % _clipTotalSamples;
+            }
+
             while (available >= frameSamples)
             {
                 int readFrame = _lastReadSample / _clipChannels;

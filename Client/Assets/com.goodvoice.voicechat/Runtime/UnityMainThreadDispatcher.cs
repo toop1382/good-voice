@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using UnityEngine;
-using UnityEngine.Networking;
 using Action = System.Action;
-using Application = UnityEngine.Application;
 #if UNITY_ANDROID
 using Permission = UnityEngine.Android.Permission;
 #endif
@@ -22,9 +20,6 @@ namespace Client
 
         private void Awake()
         {
-            var uni = UnityWebRequest.Get("google.com");
-            uni.SendWebRequest();
-            Application.targetFrameRate = 60;
 #if UNITY_ANDROID
             if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
             {

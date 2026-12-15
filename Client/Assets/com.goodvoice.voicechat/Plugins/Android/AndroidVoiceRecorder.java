@@ -201,19 +201,25 @@ public class AndroidVoiceRecorder {
         if (!recording.get() || audioRecord == null) return -1;
 
         int totalSamples = frameSize * channels;
-        int read = audioRecord.read(shortBuffer, 0, totalSamples);
-
-        if (read < 0) {
-            Log.e(TAG, "AudioRecord.read() error: " + read);
-            return -1;
+        int offset = 0;
+        while (offset < totalSamples && recording.get()) {
+            int r = audioRecord.read(shortBuffer, offset, totalSamples - offset);
+            if (r < 0) {
+                Log.e(TAG, "AudioRecord.read() error: " + r);
+                return -1;
+            }
+            if (r == 0) {
+                break;
+            }
+            offset += r;
         }
 
         // Convert short PCM [-32768, 32767] → float PCM [-1.0, 1.0]
-        for (int i = 0; i < read; i++) {
+        for (int i = 0; i < offset; i++) {
             outFloats[i] = shortBuffer[i] / 32768.0f;
         }
 
-        return read / channels; // Return frames read
+        return offset / channels; // Return frames read
     }
 
     /**
@@ -224,20 +230,26 @@ public class AndroidVoiceRecorder {
         if (!recording.get() || audioRecord == null) return -1;
 
         int totalSamples = frameSize * channels;
-        int read = audioRecord.read(shortBuffer, 0, totalSamples);
-
-        if (read < 0) {
-            Log.e(TAG, "AudioRecord.read() error: " + read);
-            return -1;
+        int offset = 0;
+        while (offset < totalSamples && recording.get()) {
+            int r = audioRecord.read(shortBuffer, offset, totalSamples - offset);
+            if (r < 0) {
+                Log.e(TAG, "AudioRecord.read() error: " + r);
+                return -1;
+            }
+            if (r == 0) {
+                break;
+            }
+            offset += r;
         }
 
         // Convert short PCM [-32768, 32767] → float PCM [-1.0, 1.0] and write to direct buffer
         floatBuffer.clear();
-        for (int i = 0; i < read; i++) {
+        for (int i = 0; i < offset; i++) {
             floatBuffer.put(shortBuffer[i] / 32768.0f);
         }
 
-        return read / channels; // Return frames read
+        return offset / channels; // Return frames read
     }
 
     /**

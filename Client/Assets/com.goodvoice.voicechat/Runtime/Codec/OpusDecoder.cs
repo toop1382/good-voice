@@ -39,6 +39,16 @@ namespace Client.Codec
             float[] pcm,
             int decodeFec = 0)
         {
+            return Decode(data, dataLength, pcm, pcm.Length / (int)channels, decodeFec);
+        }
+
+        public int Decode(
+            byte[] data,
+            int dataLength,
+            float[] pcm,
+            int frameSizeInSamples,
+            int decodeFec = 0)
+        {
             lock (_lock)
             {
                 if (decoder == IntPtr.Zero)
@@ -50,15 +60,18 @@ namespace Client.Codec
                     data,
                     dataLength,
                     pcm,
-                    pcm.Length / (int)channels,
+                    frameSizeInSamples,
                     decodeFec);
-                
-                UnityOpusLibrary.OpusPcmSoftClip(
-                    pcm,
-                    decodedLength / (int)channels,
-                    channels,
-                    softclipMem);
-                
+
+                if (decodedLength > 0)
+                {
+                    UnityOpusLibrary.OpusPcmSoftClip(
+                        pcm,
+                        decodedLength,
+                        channels,
+                        softclipMem);
+                }
+
                 return decodedLength;
             }
         }

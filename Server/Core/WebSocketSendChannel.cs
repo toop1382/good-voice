@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Threading;
@@ -15,11 +16,11 @@ namespace Server.Core
     public sealed class WebSocketSendChannel : ISendChannel, IDisposable
     {
         private readonly WebSocket _ws;
-        private readonly ConcurrentQueue<byte[]> _sendQueue = new();
+        private readonly ConcurrentQueue<(byte[] buf, int length)> _sendQueue = new();
         private readonly SemaphoreSlim _queueSignal = new(0);
         private readonly CancellationTokenSource _cts = new();
         private volatile bool _alive = true;
-        private const int MaxQueueSize = 50;
+        private const int MaxQueueSize = 12;
 
         public string Protocol => "WebSocket";
         public bool IsAlive => _alive && _ws.State == WebSocketState.Open;
@@ -34,22 +35,25 @@ namespace Server.Core
         {
             if (!IsAlive) return;
 
-            byte[] copy = new byte[length];
+            byte[] copy = ArrayPool<byte>.Shared.Rent(length);
             Buffer.BlockCopy(data, offset, copy, 0, length);
 
-            if (_sendQueue.Count >= MaxQueueSize)
+            bool dropped = false;
+            if (_sendQueue.Count >= MaxQueueSize && _sendQueue.TryDequeue(out var oldItem))
             {
-                // Drop the oldest packet to preserve low latency
-                _sendQueue.TryDequeue(out _);
+                dropped = true;
+                if (oldItem.buf != null) ArrayPool<byte>.Shared.Return(oldItem.buf);
             }
 
-            _sendQueue.Enqueue(copy);
-            try
+            _sendQueue.Enqueue((copy, length));
+            if (!dropped)
             {
-                _queueSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
+                try
+                {
+                    _queueSignal.Release();
+                }
+                catch (ObjectDisposedException) { }
+                catch (SemaphoreFullException) { }
             }
         }
 
@@ -61,10 +65,17 @@ namespace Server.Core
                 while (!ct.IsCancellationRequested && IsAlive)
                 {
                     await _queueSignal.WaitAsync(ct);
-                    if (_sendQueue.TryDequeue(out byte[]? data))
+                    if (_sendQueue.TryDequeue(out var item))
                     {
-                        var segment = new ArraySegment<byte>(data);
-                        await _ws.SendAsync(segment, WebSocketMessageType.Binary, true, ct);
+                        try
+                        {
+                            var segment = new ArraySegment<byte>(item.buf, 0, item.length);
+                            await _ws.SendAsync(segment, WebSocketMessageType.Binary, true, ct);
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(item.buf);
+                        }
                     }
                 }
             }
@@ -78,6 +89,10 @@ namespace Server.Core
         {
             _alive = false;
             _cts.Cancel();
+            while (_sendQueue.TryDequeue(out var item))
+            {
+                if (item.buf != null) ArrayPool<byte>.Shared.Return(item.buf);
+            }
             try { _queueSignal.Dispose(); } catch { }
             try { _cts.Dispose(); } catch { }
         }
