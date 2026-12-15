@@ -13,10 +13,10 @@ namespace Client.Audio
     /// </summary>
     public sealed class VoiceActivityDetector
     {
-        private const int PreRollFrames = 2;
+        private const int PreRollFrames = 5;
         private const int FadeTailFrames = 2;
         private const int CalibrationFrames = 10;
-        private const int TriggerConsecutiveFrames = 2;
+        private const int TriggerConsecutiveFrames = 1;
 
         private readonly int _frameSamples;
         private readonly float[][] _preRollRing;
@@ -41,7 +41,7 @@ namespace Client.Audio
         public bool IsSpeaking { get; private set; }
         public float NoiseFloor => _noiseFloor;
         public float LastCleanRms { get; private set; }
-        public float CurrentOpenThreshold => Math.Max(MinThreshold, _noiseFloor * 2.5f + 0.003f);
+        public float CurrentOpenThreshold => Math.Max(MinThreshold, _noiseFloor * 2.2f + 0.002f);
 
         public VoiceActivityDetector(int frameSamples, float minThreshold = 0.004f, float hangoverMs = 450f)
         {
@@ -129,8 +129,8 @@ namespace Client.Audio
             else if (_noiseFloor > 0.08f) _noiseFloor = 0.08f;
 
             // 4. Clean RMS hysteresis
-            float openThresh = Math.Max(MinThreshold, _noiseFloor * 2.5f + 0.003f);
-            float closeThresh = Math.Max(MinThreshold * 0.7f, _noiseFloor * 1.6f + 0.0015f);
+            float openThresh = Math.Max(MinThreshold, _noiseFloor * 2.2f + 0.002f);
+            float closeThresh = Math.Max(MinThreshold * 0.7f, _noiseFloor * 1.5f + 0.0012f);
 
             bool voiceDetected;
             if (IsSpeaking)

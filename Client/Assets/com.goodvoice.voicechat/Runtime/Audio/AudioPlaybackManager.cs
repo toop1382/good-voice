@@ -287,8 +287,12 @@ namespace Client.Audio
                             int playPos = s.Source.timeSamples;
                             s.LastPlayPos = playPos;
 
-                            // We want to align the first frame in the queue to be targetDelay samples ahead of playPos
-                            int targetWriteSamplePos = (playPos + targetDelay) % _clipFrames;
+                            // Place the first queued frame just 1-2 frames ahead of playPos so the
+                            // queued frames themselves fill the targetDelay without doubling latency
+                            // or triggering snapThreshold on resume.
+                            int queuedFrames = s.FrameQueue.Count;
+                            int leadInFrames = Math.Max(1, s.TargetDelayFrames - queuedFrames + 1);
+                            int targetWriteSamplePos = (playPos + leadInFrames * _frameSizeInSamples) % _clipFrames;
                             int targetLocalIndex = targetWriteSamplePos / _frameSizeInSamples;
 
                             if (s.FrameQueue.TryPeek(out var firstItem))
