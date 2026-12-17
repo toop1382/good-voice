@@ -56,7 +56,7 @@ Run **Tools → GoodVoice → Setup Voice Chat** from the Unity menu bar, or att
 3. **Audio**:
    - `SampleRate`: `SamplingFrequency.Frequency_48000` (`48000` Hz).
    - `Channels`: `1` (Mono).
-   - `FrameSizeInSamples`: `480` (10 ms frames at 48 kHz; `960` = 20 ms).
+   - `FrameSizeInSamples`: `960` (20 ms frames at 48 kHz; `480` = 10 ms).
    - `MicrophoneDevice`: `""` (OS Default) or a specific device name from `Microphone.devices`.
 
 4. **Weak-Network Optimization**:

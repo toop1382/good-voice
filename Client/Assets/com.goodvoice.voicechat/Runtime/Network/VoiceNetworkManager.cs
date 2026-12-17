@@ -49,8 +49,8 @@ namespace Client.Network
         [Header("Audio")]
         public SamplingFrequency SampleRate = SamplingFrequency.Frequency_48000;
         public int Channels = 1;
-        [Tooltip("Opus frame size in samples: 480 = 10ms at 48kHz")]
-        public int FrameSizeInSamples = 480;
+        [Tooltip("Opus frame size in samples: 960 = 20ms at 48kHz (480 = 10ms)")]
+        public int FrameSizeInSamples = 960;
         [Tooltip("Microphone device name (leave empty to use OS Default Microphone)")]
         public string MicrophoneDevice = "";
 

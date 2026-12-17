@@ -85,7 +85,7 @@ Low-latency, Opus-compressed, multi-transport (**UDP**, **TCP**, **WebSocket**) 
 | **Session** | `AutoAttachDebugUI` | `true` | Attaches the in-game GoodVoice diagnostics & control panel (`VoiceDebugUI`). Disable in production builds. |
 | **Audio** | `SampleRate` | `Frequency_48000` | Capture & Opus sample rate (`48000` Hz recommended). |
 | **Audio** | `Channels` | `1` | `1` = Mono (recommended for voice), `2` = Stereo. |
-| **Audio** | `FrameSizeInSamples` | `480` | Samples per Opus frame (`480` = 10 ms at 48 kHz; `960` = 20 ms). |
+| **Audio** | `FrameSizeInSamples` | `960` | Samples per Opus frame (`960` = 20 ms at 48 kHz; `480` = 10 ms). |
 | **Audio** | `MicrophoneDevice` | `""` | Unity microphone device name. Empty string uses the OS default microphone. |
 | **Weak-Network Optimization** | `EnableAdaptiveBitrate` | `true` | Dynamically scales Opus bitrate between `MinBitrate` and `MaxBitrate` based on RTT/loss. |
 | **Weak-Network Optimization** | `MinBitrate` | `12000` | Minimum Opus bitrate (bps) under packet loss or high latency. |

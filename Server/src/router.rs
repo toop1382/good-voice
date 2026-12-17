@@ -92,7 +92,8 @@ impl PacketRouter {
 
         if header.packet_type == PKT_AUDIO {
             let client_id = header.client_id;
-            let Some(session) = self.room_manager.get_session(client_id) else {
+            let snap = self.room_manager.sessions_rcu.load();
+            let Some(session) = snap.get(&client_id) else {
                 return -1;
             };
             if !session.matches_endpoint(sender_ep) {
@@ -100,12 +101,10 @@ impl PacketRouter {
             }
             session.touch_at(server_recv_ms);
 
-            let trusted_room_id = session.room_id.load(Ordering::Acquire);
-            if trusted_room_id != 0 {
-                if let Some(room) = self.room_manager.get_room(trusted_room_id) {
-                    let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
-                    room.broadcast_slice_with_echo(raw, client_id, echo);
-                }
+            let room_guard = session.current_room.load();
+            if let Some(ref room) = *room_guard {
+                let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
+                room.broadcast_slice_with_echo(raw, client_id, echo);
             }
             return client_id;
         }
@@ -160,7 +159,8 @@ impl PacketRouter {
 
         if header.packet_type == PKT_AUDIO {
             let client_id = header.client_id;
-            let Some(session) = self.room_manager.get_session(client_id) else {
+            let snap = self.room_manager.sessions_rcu.load();
+            let Some(session) = snap.get(&client_id) else {
                 return -1;
             };
             if !session.matches_endpoint(sender_ep) {
@@ -168,7 +168,8 @@ impl PacketRouter {
             }
             session.touch_at(server_recv_ms);
 
-            if let Some(room) = session.get_current_room() {
+            let room_guard = session.current_room.load();
+            if let Some(ref room) = *room_guard {
                 let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
                 room.broadcast_udp_mmsg(fd, batch, raw, client_id, echo);
             }
@@ -309,7 +310,8 @@ impl PacketRouter {
         server_recv_ms: i64,
     ) {
         let client_id = header.client_id;
-        let Some(session) = self.room_manager.get_session(client_id) else {
+        let snap = self.room_manager.sessions_rcu.load();
+        let Some(session) = snap.get(&client_id) else {
             return;
         };
         if !session.matches_endpoint(sender_ep) {
@@ -317,7 +319,8 @@ impl PacketRouter {
         }
         session.touch_at(server_recv_ms);
 
-        if let Some(room) = session.get_current_room() {
+        let room_guard = session.current_room.load();
+        if let Some(ref room) = *room_guard {
             let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
             room.broadcast_with_echo(packet, client_id, echo);
         }

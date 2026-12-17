@@ -2,8 +2,10 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use bytes::{BufMut, Bytes, BytesMut};
 use dashmap::DashMap;
+use rustc_hash::FxHashMap;
 use tokio::sync::watch;
 
 use crate::channel::SendChannel;
@@ -24,7 +26,7 @@ pub struct ClientSession {
     pub endpoint: RwLock<SocketAddr>,
     pub endpoint_v4: AtomicU64,
     pub room_id: AtomicI32,
-    pub current_room: RwLock<Option<Arc<VoiceRoom>>>,
+    pub current_room: ArcSwapOption<VoiceRoom>,
     pub last_activity_ms: AtomicI64,
     pub send_channel: RwLock<Arc<SendChannel>>,
     pub metadata: RwLock<String>,
@@ -38,7 +40,7 @@ impl ClientSession {
             endpoint: RwLock::new(endpoint),
             endpoint_v4: AtomicU64::new(pack_ipv4(endpoint)),
             room_id: AtomicI32::new(0),
-            current_room: RwLock::new(None),
+            current_room: ArcSwapOption::empty(),
             last_activity_ms: AtomicI64::new(now_unix_ms()),
             send_channel: RwLock::new(channel),
             metadata: RwLock::new(String::new()),
@@ -46,9 +48,10 @@ impl ClientSession {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn get_current_room(&self) -> Option<Arc<VoiceRoom>> {
-        self.current_room.read().unwrap().as_ref().map(Arc::clone)
+        self.current_room.load_full()
     }
 
     pub fn get_endpoint(&self) -> SocketAddr {
@@ -78,7 +81,10 @@ impl ClientSession {
 
     #[inline]
     pub fn touch_at(&self, now_ms: i64) {
-        self.last_activity_ms.store(now_ms, Ordering::Relaxed);
+        let prev = self.last_activity_ms.load(Ordering::Relaxed);
+        if now_ms.wrapping_sub(prev) >= 500 {
+            self.last_activity_ms.store(now_ms, Ordering::Relaxed);
+        }
     }
 
     pub fn touch(&self) {
@@ -164,7 +170,7 @@ impl RoomTargets {
 pub struct VoiceRoom {
     pub room_id: i32,
     pub clients: DashMap<i32, Arc<ClientSession>>,
-    targets: RwLock<Arc<RoomTargets>>,
+    targets: ArcSwap<RoomTargets>,
 }
 
 impl VoiceRoom {
@@ -172,7 +178,7 @@ impl VoiceRoom {
         Self {
             room_id,
             clients: DashMap::new(),
-            targets: RwLock::new(Arc::new(RoomTargets::empty())),
+            targets: ArcSwap::from_pointee(RoomTargets::empty()),
         }
     }
 
@@ -208,12 +214,12 @@ impl VoiceRoom {
             }
             all.push((client.client_id, ch));
         }
-        *self.targets.write().unwrap() = Arc::new(RoomTargets {
+        self.targets.store(Arc::new(RoomTargets {
             all,
             #[cfg(target_os = "linux")]
             udp_v4,
             streams,
-        });
+        }));
     }
 
     pub fn client_count(&self) -> usize {
@@ -227,7 +233,7 @@ impl VoiceRoom {
 
     #[inline]
     pub fn broadcast_with_echo(&self, packet: Bytes, sender_client_id: i32, echo_self: bool) {
-        let targets = Arc::clone(&self.targets.read().unwrap());
+        let targets = self.targets.load();
         for (cid, ch) in targets.all.iter() {
             if !echo_self && *cid == sender_client_id {
                 continue;
@@ -241,7 +247,7 @@ impl VoiceRoom {
     #[cfg(not(target_os = "linux"))]
     #[inline]
     pub fn broadcast_slice_with_echo(&self, raw: &[u8], sender_client_id: i32, echo_self: bool) {
-        let targets = Arc::clone(&self.targets.read().unwrap());
+        let targets = self.targets.load();
         let mut shared_bytes: Option<Bytes> = None;
         for (cid, ch) in targets.all.iter() {
             if !echo_self && *cid == sender_client_id {
@@ -267,7 +273,7 @@ impl VoiceRoom {
         sender_client_id: i32,
         echo_self: bool,
     ) {
-        let targets = Arc::clone(&self.targets.read().unwrap());
+        let targets = self.targets.load();
         for &(cid, addr) in targets.udp_v4.iter() {
             if !echo_self && cid == sender_client_id {
                 continue;
@@ -356,9 +362,11 @@ impl VoiceRoom {
 pub struct RoomManager {
     pub rooms: DashMap<i32, Arc<VoiceRoom>>,
     pub sessions: DashMap<i32, Arc<ClientSession>>,
+    pub sessions_rcu: ArcSwap<FxHashMap<i32, Arc<ClientSession>>>,
     pub endpoint_sessions: DashMap<SocketAddr, Arc<ClientSession>>,
     pub echo_self: AtomicBool,
     next_client_id: AtomicI32,
+    rcu_write_lock: Mutex<()>,
 }
 
 impl RoomManager {
@@ -366,10 +374,21 @@ impl RoomManager {
         Arc::new(Self {
             rooms: DashMap::new(),
             sessions: DashMap::new(),
+            sessions_rcu: ArcSwap::from_pointee(FxHashMap::default()),
             endpoint_sessions: DashMap::new(),
             echo_self: AtomicBool::new(false),
             next_client_id: AtomicI32::new(100_000),
+            rcu_write_lock: Mutex::new(()),
         })
+    }
+
+    pub fn rebuild_sessions_rcu(&self) {
+        let _guard = self.rcu_write_lock.lock().unwrap();
+        let mut map = FxHashMap::with_capacity_and_hasher(self.sessions.len(), Default::default());
+        for entry in self.sessions.iter() {
+            map.insert(*entry.key(), Arc::clone(entry.value()));
+        }
+        self.sessions_rcu.store(Arc::new(map));
     }
 
     pub fn generate_unique_client_id(&self) -> i32 {
@@ -449,6 +468,7 @@ impl RoomManager {
             }
         }
         self.endpoint_sessions.insert(endpoint, Arc::clone(&session));
+        self.rebuild_sessions_rcu();
         session
     }
 
@@ -469,14 +489,14 @@ impl RoomManager {
         let room = self.get_or_create_room(room_id);
         room.clients.insert(client_id, Arc::clone(&session));
         room.rebuild_targets();
-        *session.current_room.write().unwrap() = Some(Arc::clone(&room));
+        session.current_room.store(Some(Arc::clone(&room)));
         session.room_id.store(room_id, Ordering::Release);
         (true, Some(room))
     }
 
     fn leave_room_locked(&self, session: &ClientSession) -> bool {
         let current_room_id = session.room_id.load(Ordering::Acquire);
-        *session.current_room.write().unwrap() = None;
+        session.current_room.store(None);
         if current_room_id == 0 {
             return false;
         }
@@ -511,6 +531,7 @@ impl RoomManager {
         }
 
         if let Some((_, removed)) = self.sessions.remove(&client_id) {
+            self.rebuild_sessions_rcu();
             self.leave_room_locked(&removed);
             let ep = removed.get_endpoint();
             self.endpoint_sessions
@@ -541,6 +562,7 @@ impl RoomManager {
         }
 
         if let Some((_, removed)) = self.sessions.remove(&client_id) {
+            self.rebuild_sessions_rcu();
             self.leave_room_locked(&removed);
             let ep = removed.get_endpoint();
             self.endpoint_sessions
