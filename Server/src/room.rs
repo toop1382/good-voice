@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use bytes::{BufMut, Bytes, BytesMut};
@@ -11,10 +11,20 @@ use crate::protocol::{
     now_unix_ms, serialize_header, VoicePacketHeader, HEADER_SIZE, PKT_USER_JOINED, PKT_USER_LEFT,
 };
 
+#[inline]
+fn pack_ipv4(ep: SocketAddr) -> u64 {
+    match ep {
+        SocketAddr::V4(v4) => ((u32::from(*v4.ip()) as u64) << 16) | (v4.port() as u64),
+        SocketAddr::V6(_) => 0,
+    }
+}
+
 pub struct ClientSession {
     pub client_id: i32,
     pub endpoint: RwLock<SocketAddr>,
+    pub endpoint_v4: AtomicU64,
     pub room_id: AtomicI32,
+    pub current_room: RwLock<Option<Arc<VoiceRoom>>>,
     pub last_activity_ms: AtomicI64,
     pub send_channel: RwLock<Arc<SendChannel>>,
     pub metadata: RwLock<String>,
@@ -26,7 +36,9 @@ impl ClientSession {
         Self {
             client_id,
             endpoint: RwLock::new(endpoint),
+            endpoint_v4: AtomicU64::new(pack_ipv4(endpoint)),
             room_id: AtomicI32::new(0),
+            current_room: RwLock::new(None),
             last_activity_ms: AtomicI64::new(now_unix_ms()),
             send_channel: RwLock::new(channel),
             metadata: RwLock::new(String::new()),
@@ -34,8 +46,22 @@ impl ClientSession {
         }
     }
 
+    #[inline]
+    pub fn get_current_room(&self) -> Option<Arc<VoiceRoom>> {
+        self.current_room.read().unwrap().as_ref().map(Arc::clone)
+    }
+
     pub fn get_endpoint(&self) -> SocketAddr {
         *self.endpoint.read().unwrap()
+    }
+
+    #[inline]
+    pub fn matches_endpoint(&self, ep: SocketAddr) -> bool {
+        let packed = self.endpoint_v4.load(Ordering::Relaxed);
+        if packed != 0 {
+            return packed == pack_ipv4(ep);
+        }
+        *self.endpoint.read().unwrap() == ep
     }
 
     pub fn get_channel(&self) -> Arc<SendChannel> {
@@ -60,16 +86,85 @@ impl ClientSession {
     }
 }
 
-#[derive(Clone)]
-pub struct BroadcastTarget {
-    pub client_id: i32,
-    pub channel: Arc<SendChannel>,
+#[cfg(target_os = "linux")]
+pub const SEND_BATCH_CAP: usize = 256;
+
+#[cfg(target_os = "linux")]
+pub struct UdpSendBatch {
+    addrs: [libc::sockaddr_in; SEND_BATCH_CAP],
+    iovs: [libc::iovec; SEND_BATCH_CAP],
+    msgs: [libc::mmsghdr; SEND_BATCH_CAP],
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl UdpSendBatch {
+    pub fn new_boxed() -> Box<Self> {
+        // Safety: zeroed C structs are valid; pointers are wired by init_ptrs() on the boxed instance.
+        unsafe { Box::new(std::mem::zeroed()) }
+    }
+
+    pub fn init_ptrs(&mut self) {
+        let addr_len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        for i in 0..SEND_BATCH_CAP {
+            self.msgs[i].msg_hdr.msg_name =
+                (&mut self.addrs[i] as *mut libc::sockaddr_in) as *mut libc::c_void;
+            self.msgs[i].msg_hdr.msg_namelen = addr_len;
+            self.msgs[i].msg_hdr.msg_iov = &mut self.iovs[i] as *mut libc::iovec;
+            self.msgs[i].msg_hdr.msg_iovlen = 1;
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, fd: std::os::unix::io::RawFd, addr: libc::sockaddr_in, raw: &[u8]) {
+        let idx = self.len;
+        self.addrs[idx] = addr;
+        self.iovs[idx].iov_base = raw.as_ptr() as *mut libc::c_void;
+        self.iovs[idx].iov_len = raw.len();
+        self.len = idx + 1;
+        if self.len == SEND_BATCH_CAP {
+            self.flush(fd);
+        }
+    }
+
+    #[inline]
+    pub fn flush(&mut self, fd: std::os::unix::io::RawFd) {
+        if self.len > 0 {
+            unsafe {
+                libc::sendmmsg(
+                    fd,
+                    self.msgs.as_mut_ptr(),
+                    self.len as libc::c_uint,
+                    libc::MSG_DONTWAIT,
+                );
+            }
+            self.len = 0;
+        }
+    }
+}
+
+pub struct RoomTargets {
+    pub all: Vec<(i32, Arc<SendChannel>)>,
+    #[cfg(target_os = "linux")]
+    pub udp_v4: Vec<(i32, libc::sockaddr_in)>,
+    pub streams: Vec<(i32, Arc<SendChannel>)>,
+}
+
+impl RoomTargets {
+    fn empty() -> Self {
+        Self {
+            all: Vec::new(),
+            #[cfg(target_os = "linux")]
+            udp_v4: Vec::new(),
+            streams: Vec::new(),
+        }
+    }
 }
 
 pub struct VoiceRoom {
     pub room_id: i32,
     pub clients: DashMap<i32, Arc<ClientSession>>,
-    targets: RwLock<Arc<Vec<BroadcastTarget>>>,
+    targets: RwLock<Arc<RoomTargets>>,
 }
 
 impl VoiceRoom {
@@ -77,20 +172,48 @@ impl VoiceRoom {
         Self {
             room_id,
             clients: DashMap::new(),
-            targets: RwLock::new(Arc::new(Vec::new())),
+            targets: RwLock::new(Arc::new(RoomTargets::empty())),
         }
     }
 
     pub fn rebuild_targets(&self) {
-        let mut next = Vec::with_capacity(self.clients.len());
+        let len = self.clients.len();
+        let mut all = Vec::with_capacity(len);
+        #[cfg(target_os = "linux")]
+        let mut udp_v4 = Vec::with_capacity(len);
+        let mut streams = Vec::new();
         for entry in self.clients.iter() {
             let client = entry.value();
-            next.push(BroadcastTarget {
-                client_id: client.client_id,
-                channel: client.get_channel(),
-            });
+            let ch = client.get_channel();
+            match ch.as_ref() {
+                SendChannel::Udp { remote, .. } => {
+                    #[cfg(target_os = "linux")]
+                    if let SocketAddr::V4(v4) = *remote {
+                        let addr = libc::sockaddr_in {
+                            sin_family: libc::AF_INET as libc::sa_family_t,
+                            sin_port: v4.port().to_be(),
+                            sin_addr: libc::in_addr {
+                                s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                            },
+                            sin_zero: [0; 8],
+                        };
+                        udp_v4.push((client.client_id, addr));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = remote;
+                }
+                SendChannel::Tcp { .. } | SendChannel::WebSocket { .. } => {
+                    streams.push((client.client_id, Arc::clone(&ch)));
+                }
+            }
+            all.push((client.client_id, ch));
         }
-        *self.targets.write().unwrap() = Arc::new(next);
+        *self.targets.write().unwrap() = Arc::new(RoomTargets {
+            all,
+            #[cfg(target_os = "linux")]
+            udp_v4,
+            streams,
+        });
     }
 
     pub fn client_count(&self) -> usize {
@@ -105,30 +228,63 @@ impl VoiceRoom {
     #[inline]
     pub fn broadcast_with_echo(&self, packet: Bytes, sender_client_id: i32, echo_self: bool) {
         let targets = Arc::clone(&self.targets.read().unwrap());
-        for target in targets.iter() {
-            if !echo_self && target.client_id == sender_client_id {
+        for (cid, ch) in targets.all.iter() {
+            if !echo_self && *cid == sender_client_id {
                 continue;
             }
-            if target.channel.is_alive() {
-                target.channel.send(packet.clone());
+            if ch.is_alive() {
+                ch.send(packet.clone());
             }
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[inline]
     pub fn broadcast_slice_with_echo(&self, raw: &[u8], sender_client_id: i32, echo_self: bool) {
         let targets = Arc::clone(&self.targets.read().unwrap());
         let mut shared_bytes: Option<Bytes> = None;
-        for target in targets.iter() {
-            if !echo_self && target.client_id == sender_client_id {
+        for (cid, ch) in targets.all.iter() {
+            if !echo_self && *cid == sender_client_id {
                 continue;
             }
-            if target.channel.try_send_udp_slice(raw) {
+            if ch.try_send_udp_slice(raw) {
                 continue;
             }
-            if target.channel.is_alive() {
+            if ch.is_alive() {
                 let pkt = shared_bytes.get_or_insert_with(|| Bytes::copy_from_slice(raw));
-                target.channel.send(pkt.clone());
+                ch.send(pkt.clone());
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub fn broadcast_udp_mmsg(
+        &self,
+        fd: std::os::unix::io::RawFd,
+        batch: &mut UdpSendBatch,
+        raw: &[u8],
+        sender_client_id: i32,
+        echo_self: bool,
+    ) {
+        let targets = Arc::clone(&self.targets.read().unwrap());
+        for &(cid, addr) in targets.udp_v4.iter() {
+            if !echo_self && cid == sender_client_id {
+                continue;
+            }
+            batch.push(fd, addr, raw);
+        }
+
+        if !targets.streams.is_empty() {
+            let mut shared_bytes: Option<Bytes> = None;
+            for (cid, ch) in targets.streams.iter() {
+                if !echo_self && *cid == sender_client_id {
+                    continue;
+                }
+                if ch.is_alive() {
+                    let pkt = shared_bytes.get_or_insert_with(|| Bytes::copy_from_slice(raw));
+                    ch.send(pkt.clone());
+                }
             }
         }
     }
@@ -258,6 +414,7 @@ impl RoomManager {
                 let old_ep = existing.get_endpoint();
                 if old_ep != endpoint {
                     *existing.endpoint.write().unwrap() = endpoint;
+                    existing.endpoint_v4.store(pack_ipv4(endpoint), Ordering::Relaxed);
                     self.endpoint_sessions
                         .remove_if(&old_ep, |_, s| Arc::ptr_eq(s, &existing));
                     self.endpoint_sessions.insert(endpoint, Arc::clone(&existing));
@@ -312,12 +469,14 @@ impl RoomManager {
         let room = self.get_or_create_room(room_id);
         room.clients.insert(client_id, Arc::clone(&session));
         room.rebuild_targets();
+        *session.current_room.write().unwrap() = Some(Arc::clone(&room));
         session.room_id.store(room_id, Ordering::Release);
         (true, Some(room))
     }
 
     fn leave_room_locked(&self, session: &ClientSession) -> bool {
         let current_room_id = session.room_id.load(Ordering::Acquire);
+        *session.current_room.write().unwrap() = None;
         if current_room_id == 0 {
             return false;
         }

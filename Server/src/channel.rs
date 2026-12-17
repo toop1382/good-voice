@@ -137,6 +137,7 @@ impl SendChannel {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[inline]
     pub fn try_send_udp_slice(&self, data: &[u8]) -> bool {
         match self {

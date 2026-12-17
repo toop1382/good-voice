@@ -10,6 +10,8 @@ use crate::protocol::{
     MAX_PAYLOAD_SIZE, PKT_AUDIO, PKT_HANDSHAKE, PKT_HEARTBEAT, PKT_ROOM_JOIN,
 };
 use crate::room::RoomManager;
+#[cfg(target_os = "linux")]
+use crate::room::UdpSendBatch;
 
 pub struct PacketRouter {
     room_manager: Arc<RoomManager>,
@@ -64,6 +66,7 @@ impl PacketRouter {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[inline]
     pub fn route_udp_packet(
         &self,
@@ -93,7 +96,7 @@ impl PacketRouter {
             let Some(session) = self.room_manager.get_session(client_id) else {
                 return -1;
             };
-            if session.get_endpoint() != sender_ep {
+            if !session.matches_endpoint(sender_ep) {
                 return -1;
             }
             session.touch_at(server_recv_ms);
@@ -111,6 +114,71 @@ impl PacketRouter {
         let sender_channel = match self.room_manager.get_session_by_endpoint(&sender_ep) {
             Some(s) => s.get_channel(),
             None => SendChannel::udp(Arc::clone(socket), sender_ep),
+        };
+
+        match header.packet_type {
+            PKT_HANDSHAKE => {
+                self.handle_handshake(&header, raw, sender_ep, sender_channel, server_recv_ms)
+            }
+            PKT_ROOM_JOIN => {
+                self.handle_room_join(&header, raw, sender_ep, &sender_channel);
+                header.client_id
+            }
+            PKT_HEARTBEAT => {
+                self.handle_heartbeat(&header, sender_ep, &sender_channel);
+                header.client_id
+            }
+            _ => -1,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub fn route_udp_packet_fd(
+        &self,
+        raw: &[u8],
+        sender_ep: SocketAddr,
+        fd: std::os::unix::io::RawFd,
+        batch: &mut UdpSendBatch,
+        fallback_socket: &Arc<UdpSocket>,
+        server_recv_ms: i64,
+    ) -> i32 {
+        let len = raw.len();
+        if len < HEADER_SIZE {
+            return -1;
+        }
+        let Some(header) = try_deserialize_header(raw) else {
+            return -1;
+        };
+
+        let actual_payload = len - HEADER_SIZE;
+        if header.payload_length < 0
+            || (header.payload_length as usize) != actual_payload
+            || (header.payload_length as usize) > MAX_PAYLOAD_SIZE
+        {
+            return -1;
+        }
+
+        if header.packet_type == PKT_AUDIO {
+            let client_id = header.client_id;
+            let Some(session) = self.room_manager.get_session(client_id) else {
+                return -1;
+            };
+            if !session.matches_endpoint(sender_ep) {
+                return -1;
+            }
+            session.touch_at(server_recv_ms);
+
+            if let Some(room) = session.get_current_room() {
+                let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
+                room.broadcast_udp_mmsg(fd, batch, raw, client_id, echo);
+            }
+            return client_id;
+        }
+
+        let sender_channel = match self.room_manager.get_session_by_endpoint(&sender_ep) {
+            Some(s) => s.get_channel(),
+            None => SendChannel::udp(Arc::clone(fallback_socket), sender_ep),
         };
 
         match header.packet_type {
@@ -189,7 +257,7 @@ impl PacketRouter {
         let Some(session) = self.room_manager.get_session(client_id) else {
             return;
         };
-        if session.get_endpoint() != sender_ep {
+        if !session.matches_endpoint(sender_ep) {
             return;
         }
         session.touch();
@@ -245,7 +313,7 @@ impl PacketRouter {
         let Some(session) = self.room_manager.get_session(client_id) else {
             return;
         };
-        if session.get_endpoint() != sender_ep {
+        if !session.matches_endpoint(sender_ep) {
             return;
         }
         session.touch_at(server_recv_ms);
@@ -269,7 +337,7 @@ impl PacketRouter {
         let Some(session) = self.room_manager.get_session(client_id) else {
             return;
         };
-        if session.get_endpoint() != sender_ep {
+        if !session.matches_endpoint(sender_ep) {
             return;
         }
         session.touch();
