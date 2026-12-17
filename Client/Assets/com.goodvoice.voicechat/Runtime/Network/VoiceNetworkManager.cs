@@ -53,6 +53,12 @@ namespace Client.Network
         public int FrameSizeInSamples = 960;
         [Tooltip("Microphone device name (leave empty to use OS Default Microphone)")]
         public string MicrophoneDevice = "";
+        [Range(0.5f, 6f)]
+        [Tooltip("Software microphone gain applied before encoding (with soft-clipping)")]
+        public float MicGain = 2.0f;
+        [Range(0.5f, 6f)]
+        [Tooltip("Software playback gain applied after decoding (with soft-clipping)")]
+        public float PlaybackGain = 2.5f;
 
         [Header("Weak-Network Optimization")]
         [Tooltip("Automatically adapt Opus bitrate between MinBitrate and MaxBitrate based on packet loss, jitter, and RTT")]
@@ -345,6 +351,7 @@ namespace Client.Network
                 return;
             }
 
+            EnsureAndroidSpeakerphone();
             Debug.Log($"[VoiceNetworkManager] Audio pipeline ready (protocol={Protocol}).");
         }
 
@@ -439,6 +446,7 @@ namespace Client.Network
                         int plcDecoded = decoder.DecodeFrame(null, 0, plcPcm, FrameSizeInSamples, 0);
                         if (plcDecoded > 0 && playback != null)
                         {
+                            ApplyGainWithSoftClip(plcPcm, plcDecoded * Channels, PlaybackGain);
                             playback.EnqueueAudio(senderId, (int)(prevSeq + i), plcPcm);
                         }
                         else
@@ -456,6 +464,7 @@ namespace Client.Network
             if (decoded > 0 && playback != null)
             {
                 int sampleCount = decoded * Channels;
+                ApplyGainWithSoftClip(pcm, sampleCount, PlaybackGain);
                 double sumSq = 0;
                 for (int i = 0; i < sampleCount; i++)
                 {
@@ -516,6 +525,8 @@ namespace Client.Network
             {
                 if (_isMuted || CurrentState != State.InRoom || _encoder == null || _transport == null) return;
 
+                ApplyGainWithSoftClip(pcm, pcm.Length, MicGain);
+
                 if (EnableVad && _vad != null)
                 {
                     _vad.MinThreshold = VadThreshold;
@@ -551,6 +562,43 @@ namespace Client.Network
                 _diagnostics?.RecordBytesSent(encodedLen + 28);
                 _transport.SendAudio(_encodeOutputBuf, encodedLen);
             }
+        }
+
+        private static void ApplyGainWithSoftClip(float[] pcm, int count, float gain)
+        {
+            if (Math.Abs(gain - 1f) < 0.001f || pcm == null || count <= 0) return;
+            int limit = Math.Min(count, pcm.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                float v = pcm[i] * gain;
+                pcm[i] = Math.Abs(v) > 0.7f ? (float)Math.Tanh(v) : v;
+            }
+        }
+
+        private static void EnsureAndroidSpeakerphone()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+                if (activity == null) return;
+                using var audioManager = activity.Call<AndroidJavaObject>("getSystemService", "audio");
+                if (audioManager == null) return;
+
+                bool wired = audioManager.Call<bool>("isWiredHeadsetOn");
+                bool btA2dp = audioManager.Call<bool>("isBluetoothA2dpOn");
+                bool btSco = audioManager.Call<bool>("isBluetoothScoOn");
+                if (!wired && !btA2dp && !btSco)
+                {
+                    audioManager.Call("setSpeakerphoneOn", true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[VoiceNetworkManager] Could not set Android speakerphone: {ex.Message}");
+            }
+#endif
         }
 
         // ── Cleanup ───────────────────────────────────────────────────────
