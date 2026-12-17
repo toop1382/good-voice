@@ -128,22 +128,23 @@ impl SendChannel {
     pub fn send(&self, data: Bytes) {
         match self {
             Self::Udp { socket, remote } => {
-                // Fast non-blocking send; only spawn if kernel send buffer is momentarily full
-                match socket.try_send_to(&data, *remote) {
-                    Ok(_) => {}
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        let sock = Arc::clone(socket);
-                        let addr = *remote;
-                        tokio::spawn(async move {
-                            let _ = sock.send_to(&data, addr).await;
-                        });
-                    }
-                    Err(_) => {}
-                }
+                // Fire-and-forget for real-time UDP audio; drop on WouldBlock rather than spawning tasks
+                let _ = socket.try_send_to(&data, *remote);
             }
             Self::Tcp { queue } | Self::WebSocket { queue } => {
                 queue.push(data);
             }
+        }
+    }
+
+    #[inline]
+    pub fn try_send_udp_slice(&self, data: &[u8]) -> bool {
+        match self {
+            Self::Udp { socket, remote } => {
+                let _ = socket.try_send_to(data, *remote);
+                true
+            }
+            Self::Tcp { .. } | Self::WebSocket { .. } => false,
         }
     }
 

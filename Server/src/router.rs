@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use bytes::{BufMut, Bytes, BytesMut};
+use tokio::net::UdpSocket;
 
 use crate::channel::SendChannel;
 use crate::protocol::{
@@ -52,7 +53,72 @@ impl PacketRouter {
                 header.client_id
             }
             PKT_AUDIO => {
-                self.handle_audio(&header, packet, sender_ep);
+                self.handle_audio(&header, packet, sender_ep, server_recv_ms);
+                header.client_id
+            }
+            PKT_HEARTBEAT => {
+                self.handle_heartbeat(&header, sender_ep, &sender_channel);
+                header.client_id
+            }
+            _ => -1,
+        }
+    }
+
+    #[inline]
+    pub fn route_udp_packet(
+        &self,
+        raw: &[u8],
+        sender_ep: SocketAddr,
+        socket: &Arc<UdpSocket>,
+        server_recv_ms: i64,
+    ) -> i32 {
+        let len = raw.len();
+        if len < HEADER_SIZE {
+            return -1;
+        }
+        let Some(header) = try_deserialize_header(raw) else {
+            return -1;
+        };
+
+        let actual_payload = len - HEADER_SIZE;
+        if header.payload_length < 0
+            || (header.payload_length as usize) != actual_payload
+            || (header.payload_length as usize) > MAX_PAYLOAD_SIZE
+        {
+            return -1;
+        }
+
+        if header.packet_type == PKT_AUDIO {
+            let client_id = header.client_id;
+            let Some(session) = self.room_manager.get_session(client_id) else {
+                return -1;
+            };
+            if session.get_endpoint() != sender_ep {
+                return -1;
+            }
+            session.touch_at(server_recv_ms);
+
+            let trusted_room_id = session.room_id.load(Ordering::Acquire);
+            if trusted_room_id != 0 {
+                if let Some(room) = self.room_manager.get_room(trusted_room_id) {
+                    let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
+                    room.broadcast_slice_with_echo(raw, client_id, echo);
+                }
+            }
+            return client_id;
+        }
+
+        let sender_channel = match self.room_manager.get_session_by_endpoint(&sender_ep) {
+            Some(s) => s.get_channel(),
+            None => SendChannel::udp(Arc::clone(socket), sender_ep),
+        };
+
+        match header.packet_type {
+            PKT_HANDSHAKE => {
+                self.handle_handshake(&header, raw, sender_ep, sender_channel, server_recv_ms)
+            }
+            PKT_ROOM_JOIN => {
+                self.handle_room_join(&header, raw, sender_ep, &sender_channel);
                 header.client_id
             }
             PKT_HEARTBEAT => {
@@ -168,7 +234,13 @@ impl PacketRouter {
     }
 
     #[inline]
-    fn handle_audio(&self, header: &VoicePacketHeader, packet: Bytes, sender_ep: SocketAddr) {
+    fn handle_audio(
+        &self,
+        header: &VoicePacketHeader,
+        packet: Bytes,
+        sender_ep: SocketAddr,
+        server_recv_ms: i64,
+    ) {
         let client_id = header.client_id;
         let Some(session) = self.room_manager.get_session(client_id) else {
             return;
@@ -176,7 +248,7 @@ impl PacketRouter {
         if session.get_endpoint() != sender_ep {
             return;
         }
-        session.touch();
+        session.touch_at(server_recv_ms);
 
         let trusted_room_id = session.room_id.load(Ordering::Acquire);
         if trusted_room_id != 0 {

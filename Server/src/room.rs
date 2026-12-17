@@ -50,14 +50,26 @@ impl ClientSession {
         *self.metadata.write().unwrap() = meta;
     }
 
-    pub fn touch(&self) {
-        self.last_activity_ms.store(now_unix_ms(), Ordering::Release);
+    #[inline]
+    pub fn touch_at(&self, now_ms: i64) {
+        self.last_activity_ms.store(now_ms, Ordering::Relaxed);
     }
+
+    pub fn touch(&self) {
+        self.touch_at(now_unix_ms());
+    }
+}
+
+#[derive(Clone)]
+pub struct BroadcastTarget {
+    pub client_id: i32,
+    pub channel: Arc<SendChannel>,
 }
 
 pub struct VoiceRoom {
     pub room_id: i32,
     pub clients: DashMap<i32, Arc<ClientSession>>,
+    targets: RwLock<Arc<Vec<BroadcastTarget>>>,
 }
 
 impl VoiceRoom {
@@ -65,7 +77,20 @@ impl VoiceRoom {
         Self {
             room_id,
             clients: DashMap::new(),
+            targets: RwLock::new(Arc::new(Vec::new())),
         }
+    }
+
+    pub fn rebuild_targets(&self) {
+        let mut next = Vec::with_capacity(self.clients.len());
+        for entry in self.clients.iter() {
+            let client = entry.value();
+            next.push(BroadcastTarget {
+                client_id: client.client_id,
+                channel: client.get_channel(),
+            });
+        }
+        *self.targets.write().unwrap() = Arc::new(next);
     }
 
     pub fn client_count(&self) -> usize {
@@ -79,14 +104,31 @@ impl VoiceRoom {
 
     #[inline]
     pub fn broadcast_with_echo(&self, packet: Bytes, sender_client_id: i32, echo_self: bool) {
-        for entry in self.clients.iter() {
-            let client = entry.value();
-            if !echo_self && client.client_id == sender_client_id {
+        let targets = Arc::clone(&self.targets.read().unwrap());
+        for target in targets.iter() {
+            if !echo_self && target.client_id == sender_client_id {
                 continue;
             }
-            let ch = client.get_channel();
-            if ch.is_alive() {
-                ch.send(packet.clone());
+            if target.channel.is_alive() {
+                target.channel.send(packet.clone());
+            }
+        }
+    }
+
+    #[inline]
+    pub fn broadcast_slice_with_echo(&self, raw: &[u8], sender_client_id: i32, echo_self: bool) {
+        let targets = Arc::clone(&self.targets.read().unwrap());
+        let mut shared_bytes: Option<Bytes> = None;
+        for target in targets.iter() {
+            if !echo_self && target.client_id == sender_client_id {
+                continue;
+            }
+            if target.channel.try_send_udp_slice(raw) {
+                continue;
+            }
+            if target.channel.is_alive() {
+                let pkt = shared_bytes.get_or_insert_with(|| Bytes::copy_from_slice(raw));
+                target.channel.send(pkt.clone());
             }
         }
     }
@@ -210,6 +252,7 @@ impl RoomManager {
         channel: Arc<SendChannel>,
     ) -> Arc<ClientSession> {
         if let Some(existing) = self.get_session(client_id) {
+            let mut channel_changed = false;
             {
                 let _guard = existing.op_lock.lock().unwrap();
                 let old_ep = existing.get_endpoint();
@@ -223,8 +266,17 @@ impl RoomManager {
                 if !Arc::ptr_eq(&ch_guard, &channel) {
                     ch_guard.close();
                     *ch_guard = channel;
+                    channel_changed = true;
                 }
                 existing.touch();
+            }
+            if channel_changed {
+                let rid = existing.room_id.load(Ordering::Acquire);
+                if rid != 0 {
+                    if let Some(room) = self.get_room(rid) {
+                        room.rebuild_targets();
+                    }
+                }
             }
             return existing;
         }
@@ -259,6 +311,7 @@ impl RoomManager {
 
         let room = self.get_or_create_room(room_id);
         room.clients.insert(client_id, Arc::clone(&session));
+        room.rebuild_targets();
         session.room_id.store(room_id, Ordering::Release);
         (true, Some(room))
     }
@@ -270,6 +323,7 @@ impl RoomManager {
         }
         if let Some(room) = self.get_room(current_room_id) {
             room.clients.remove(&session.client_id);
+            room.rebuild_targets();
             room.broadcast_user_left(session.client_id);
             session.room_id.store(0, Ordering::Release);
             if room.client_count() == 0 {

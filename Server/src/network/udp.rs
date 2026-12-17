@@ -1,20 +1,19 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
-use bytes::BytesMut;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 
-use crate::channel::SendChannel;
 use crate::protocol::now_unix_ms;
 use crate::room::RoomManager;
 use crate::router::PacketRouter;
 
 const MAX_PACKET_SIZE: usize = 2048;
+const MAX_BATCH_READS: usize = 64;
 
 pub async fn run_udp_server(
     port: u16,
-    room_manager: Arc<RoomManager>,
+    _room_manager: Arc<RoomManager>,
     router: Arc<PacketRouter>,
     mut shutdown: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
@@ -30,29 +29,27 @@ pub async fn run_udp_server(
     let socket = Arc::new(UdpSocket::from_std(std_sock)?);
     println!("[UDP] Listening on port {}", port);
 
-    let mut scratch = BytesMut::with_capacity(MAX_PACKET_SIZE * 16);
+    let mut buf = [0u8; MAX_PACKET_SIZE];
 
     loop {
-        if scratch.capacity() < MAX_PACKET_SIZE {
-            scratch.reserve(MAX_PACKET_SIZE * 16);
-        }
-        scratch.resize(MAX_PACKET_SIZE, 0);
-
         tokio::select! {
-            res = socket.recv_from(&mut scratch[..MAX_PACKET_SIZE]) => {
-                match res {
-                    Ok((n, remote)) => {
-                        let recv_ms = now_unix_ms();
-                        let pkt = scratch.split_to(n).freeze();
-                        let channel = match room_manager.get_session_by_endpoint(&remote) {
-                            Some(s) => s.get_channel(),
-                            None => SendChannel::udp(Arc::clone(&socket), remote),
-                        };
-                        router.route_packet(pkt, remote, channel, recv_ms);
-                    }
-                    Err(e) => {
-                        if e.kind() != std::io::ErrorKind::WouldBlock {
+            res = socket.readable() => {
+                if let Err(e) = res {
+                    eprintln!("[UDP] Readable error: {}", e);
+                    continue;
+                }
+                let recv_ms = now_unix_ms();
+                for _ in 0..MAX_BATCH_READS {
+                    match socket.try_recv_from(&mut buf) {
+                        Ok((n, remote)) => {
+                            router.route_udp_packet(&buf[..n], remote, &socket, recv_ms);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            break;
+                        }
+                        Err(e) => {
                             eprintln!("[UDP] Recv error: {}", e);
+                            break;
                         }
                     }
                 }
