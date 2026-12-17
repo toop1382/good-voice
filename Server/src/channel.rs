@@ -45,6 +45,7 @@ impl DropOldestQueue {
         self.notify.notify_one();
     }
 
+    #[allow(dead_code)]
     pub async fn pop_async(&self) -> Option<Bytes> {
         loop {
             {
@@ -54,6 +55,23 @@ impl DropOldestQueue {
                 }
                 if !self.is_alive() {
                     return None;
+                }
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    pub async fn drain_into(&self, out: &mut Vec<Bytes>) -> bool {
+        out.clear();
+        loop {
+            {
+                let mut q = self.queue.lock().unwrap();
+                if !q.is_empty() {
+                    out.extend(q.drain(..));
+                    return true;
+                }
+                if !self.is_alive() {
+                    return false;
                 }
             }
             self.notify.notified().await;

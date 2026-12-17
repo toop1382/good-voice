@@ -5,7 +5,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::channel::{DropOldestQueue, SendChannel};
+use crate::channel::{DropOldestQueue, SendChannel, MAX_SEND_QUEUE_LEN};
 use crate::protocol::now_unix_ms;
 use crate::room::RoomManager;
 use crate::router::PacketRouter;
@@ -72,8 +72,16 @@ async fn handle_ws_client(
 
     let writer_queue = Arc::clone(&queue);
     let writer_task = tokio::spawn(async move {
-        while let Some(data) = writer_queue.pop_async().await {
-            if ws_write.send(Message::Binary(data.to_vec())).await.is_err() {
+        let mut batch = Vec::with_capacity(MAX_SEND_QUEUE_LEN);
+        while writer_queue.drain_into(&mut batch).await {
+            let mut failed = false;
+            for data in batch.drain(..) {
+                if ws_write.feed(Message::Binary(data.to_vec())).await.is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed || ws_write.flush().await.is_err() {
                 break;
             }
         }

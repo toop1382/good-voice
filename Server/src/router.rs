@@ -318,12 +318,9 @@ impl PacketRouter {
         }
         session.touch_at(server_recv_ms);
 
-        let trusted_room_id = session.room_id.load(Ordering::Acquire);
-        if trusted_room_id != 0 {
-            if let Some(room) = self.room_manager.get_room(trusted_room_id) {
-                let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
-                room.broadcast_with_echo(packet, client_id, echo);
-            }
+        if let Some(room) = session.get_current_room() {
+            let echo = self.room_manager.echo_self.load(Ordering::Relaxed);
+            room.broadcast_with_echo(packet, client_id, echo);
         }
     }
 
