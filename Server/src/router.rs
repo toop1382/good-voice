@@ -2,9 +2,8 @@ use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use bytes::{BufMut, Bytes, BytesMut};
-use tokio::net::UdpSocket;
 
-use crate::channel::SendChannel;
+use crate::channel::{SendChannel, UdpSender};
 use crate::protocol::{
     now_unix_ms, serialize_header, try_deserialize_header, VoicePacketHeader, HEADER_SIZE,
     MAX_PAYLOAD_SIZE, PKT_AUDIO, PKT_HANDSHAKE, PKT_HEARTBEAT, PKT_ROOM_JOIN,
@@ -72,7 +71,7 @@ impl PacketRouter {
         &self,
         raw: &[u8],
         sender_ep: SocketAddr,
-        socket: &Arc<UdpSocket>,
+        socket: &UdpSender,
         server_recv_ms: i64,
     ) -> i32 {
         let len = raw.len();
@@ -140,7 +139,7 @@ impl PacketRouter {
         sender_ep: SocketAddr,
         fd: std::os::unix::io::RawFd,
         batch: &mut UdpSendBatch,
-        fallback_socket: &Arc<UdpSocket>,
+        fallback_socket: &UdpSender,
         server_recv_ms: i64,
     ) -> i32 {
         let len = raw.len();

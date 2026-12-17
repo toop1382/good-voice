@@ -3,8 +3,46 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use bytes::Bytes;
+#[cfg(not(target_os = "linux"))]
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
+
+#[cfg(target_os = "linux")]
+pub type UdpSender = Arc<std::net::UdpSocket>;
+#[cfg(not(target_os = "linux"))]
+pub type UdpSender = Arc<UdpSocket>;
+
+#[cfg(target_os = "linux")]
+#[inline]
+fn send_udp_nonblocking(socket: &std::net::UdpSocket, data: &[u8], remote: SocketAddr) {
+    use std::os::unix::io::AsRawFd;
+    if let SocketAddr::V4(v4) = remote {
+        let addr = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: v4.port().to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_ne_bytes(v4.ip().octets()),
+            },
+            sin_zero: [0; 8],
+        };
+        unsafe {
+            libc::sendto(
+                socket.as_raw_fd(),
+                data.as_ptr() as *const libc::c_void,
+                data.len(),
+                libc::MSG_DONTWAIT,
+                (&addr as *const libc::sockaddr_in) as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[inline]
+fn send_udp_nonblocking(socket: &UdpSocket, data: &[u8], remote: SocketAddr) {
+    let _ = socket.try_send_to(data, remote);
+}
 
 pub const MAX_SEND_QUEUE_LEN: usize = 12;
 
@@ -103,7 +141,7 @@ impl DropOldestQueue {
 
 pub enum SendChannel {
     Udp {
-        socket: Arc<UdpSocket>,
+        socket: UdpSender,
         remote: SocketAddr,
     },
     Tcp {
@@ -115,7 +153,7 @@ pub enum SendChannel {
 }
 
 impl SendChannel {
-    pub fn udp(socket: Arc<UdpSocket>, remote: SocketAddr) -> Arc<Self> {
+    pub fn udp(socket: UdpSender, remote: SocketAddr) -> Arc<Self> {
         Arc::new(Self::Udp { socket, remote })
     }
 
@@ -147,7 +185,7 @@ impl SendChannel {
         match self {
             Self::Udp { socket, remote } => {
                 // Fire-and-forget for real-time UDP audio; drop on WouldBlock rather than spawning tasks
-                let _ = socket.try_send_to(&data, *remote);
+                send_udp_nonblocking(socket, &data, *remote);
             }
             Self::Tcp { queue } | Self::WebSocket { queue } => {
                 queue.push(data);
@@ -160,7 +198,7 @@ impl SendChannel {
     pub fn try_send_udp_slice(&self, data: &[u8]) -> bool {
         match self {
             Self::Udp { socket, remote } => {
-                let _ = socket.try_send_to(data, *remote);
+                send_udp_nonblocking(socket, data, *remote);
                 true
             }
             Self::Tcp { .. } | Self::WebSocket { .. } => false,

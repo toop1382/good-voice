@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use socket2::{Domain, Protocol, Socket, Type};
+#[cfg(not(target_os = "linux"))]
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 
@@ -23,26 +24,12 @@ pub async fn run_udp_server(
 
     let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
 
-    // Shared non-blocking Tokio socket for control ACKs and TCP/WS -> UDP sends
-    let fb_sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = fb_sock.set_reuse_address(true);
-    set_reuse_port(&fb_sock)?;
-    let _ = fb_sock.set_send_buffer_size(8 * 1024 * 1024);
-    fb_sock.set_nonblocking(true)?;
-    fb_sock.bind(&bind_addr.into())?;
-    let fallback_socket = Arc::new(UdpSocket::from_std(fb_sock.into())?);
-
     let num_workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(1);
 
-    println!(
-        "[UDP] Listening on port {} ({} SO_REUSEPORT recvmmsg/sendmmsg workers)",
-        port, num_workers
-    );
-
-    let mut joins = Vec::with_capacity(num_workers);
-    for worker_id in 0..num_workers {
+    let mut worker_sockets: Vec<Arc<std::net::UdpSocket>> = Vec::with_capacity(num_workers);
+    for _ in 0..num_workers {
         let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         let _ = sock.set_reuse_address(true);
         set_reuse_port(&sock)?;
@@ -50,10 +37,22 @@ pub async fn run_udp_server(
         let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
         sock.set_nonblocking(false)?;
         sock.bind(&bind_addr.into())?;
+        worker_sockets.push(Arc::new(sock.into()));
+    }
 
-        let std_sock: std::net::UdpSocket = sock.into();
+    // Reuse worker 0's active socket for control ACKs & TCP/WS->UDP replies
+    // so NO unread SO_REUSEPORT socket exists to blackhole incoming client packets.
+    let shared_sender = Arc::clone(&worker_sockets[0]);
+
+    println!(
+        "[UDP] Listening on port {} ({} SO_REUSEPORT recvmmsg/sendmmsg workers)",
+        port, num_workers
+    );
+
+    let mut joins = Vec::with_capacity(num_workers);
+    for (worker_id, std_sock) in worker_sockets.into_iter().enumerate() {
         let rt = Arc::clone(&router);
-        let fb = Arc::clone(&fallback_socket);
+        let fb = Arc::clone(&shared_sender);
         let sd = shutdown.clone();
 
         let handle = std::thread::Builder::new()
