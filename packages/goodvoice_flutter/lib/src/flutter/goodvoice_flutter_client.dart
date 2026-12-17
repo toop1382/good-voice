@@ -13,7 +13,7 @@ GoodVoiceClient createFlutterVoiceClient({
   int channels = 1,
   int frameSizeInSamples = 960,
   bool enableAdaptiveBitrate = true,
-  bool enableVad = false,
+  bool enableVad = true,
   double vadThreshold = 0.004,
   double vadHangoverMs = 450.0,
   bool echoSelf = false,

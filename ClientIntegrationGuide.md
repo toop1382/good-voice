@@ -61,7 +61,7 @@ Run **Tools → GoodVoice → Setup Voice Chat** from the Unity menu bar, or att
 
 4. **Weak-Network Optimization**:
    - `EnableAdaptiveBitrate`: `true` — dynamically adjusts Opus bitrate between `MinBitrate` (`12000` bps) and `MaxBitrate` (`24000` bps) based on RTT and packet loss.
-   - `EnableVad`: `false` — when `true`, skips transmitting silence while preserving initial speech syllables via a pre-roll buffer, `VadThreshold` (`0.004`), and `VadHangoverMs` (`450`).
+   - `EnableVad`: `true` — skips transmitting silence while preserving initial speech syllables via a pre-roll buffer, `VadThreshold` (`0.004`), and `VadHangoverMs` (`450`).
 
 5. **Testing & Android Audio**:
    - `EchoSelf`: `false` — set `true` to loop your own audio back through the server for verification.

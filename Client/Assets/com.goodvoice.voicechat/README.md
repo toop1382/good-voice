@@ -90,7 +90,7 @@ Low-latency, Opus-compressed, multi-transport (**UDP**, **TCP**, **WebSocket**) 
 | **Weak-Network Optimization** | `EnableAdaptiveBitrate` | `true` | Dynamically scales Opus bitrate between `MinBitrate` and `MaxBitrate` based on RTT/loss. |
 | **Weak-Network Optimization** | `MinBitrate` | `12000` | Minimum Opus bitrate (bps) under packet loss or high latency. |
 | **Weak-Network Optimization** | `MaxBitrate` | `24000` | Maximum Opus bitrate (bps) on healthy connections. |
-| **Weak-Network Optimization** | `EnableVad` | `false` | Enables client-side Voice Activity Detection (with pre-roll ring buffer so initial syllables are not clipped). |
+| **Weak-Network Optimization** | `EnableVad` | `true` | Enables client-side Voice Activity Detection (with pre-roll ring buffer so initial syllables are not clipped). |
 | **Weak-Network Optimization** | `VadThreshold` | `0.004` | Minimum RMS floor for VAD speech detection. |
 | **Weak-Network Optimization** | `VadHangoverMs` | `450` | Time (ms) to keep transmitting after speech drops below threshold. |
 | **Testing** | `EchoSelf` | `false` | Asks the server to route your own voice back to you for end-to-end audio testing. |
@@ -196,7 +196,7 @@ public class GameVoiceController : MonoBehaviour
 ## Weak-Network & Audio Tuning
 
 - **Adaptive Bitrate (`EnableAdaptiveBitrate = true`)**: Automatically lowers Opus bitrate toward `MinBitrate` (`12000` bps) when packet loss or RTT spikes, and recovers toward `MaxBitrate` (`24000` bps) when the link stabilizes.
-- **VAD (`EnableVad`)**: Disabled (`false`) by default for maximum compatibility. When enabled, `VoiceNetworkManager` uses an adaptive noise floor + pre-roll buffer + `VadHangoverMs` (`450` ms) so the first syllable of speech is preserved without clipping.
+- **VAD (`EnableVad`)**: Enabled (`true`) by default. `VoiceNetworkManager` uses an adaptive noise floor + pre-roll buffer + `VadHangoverMs` (`450` ms) so silence isn't transmitted while the first syllable of speech is preserved without clipping.
 - **Multi-Speaker Playback**: Each remote `ClientId` gets its own independent jitter buffer and `AudioSource` playback stream, so multiple players speaking simultaneously are mixed cleanly without interfering with each other.
 
 ---

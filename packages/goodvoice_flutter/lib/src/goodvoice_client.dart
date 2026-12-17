@@ -71,7 +71,7 @@ class GoodVoiceClient {
     this.enableAdaptiveBitrate = true,
     this.minBitrate = 12000,
     this.maxBitrate = 24000,
-    this.enableVad = false,
+    this.enableVad = true,
     this.vadThreshold = 0.004,
     this.vadHangoverMs = 450.0,
     this.echoSelf = false,

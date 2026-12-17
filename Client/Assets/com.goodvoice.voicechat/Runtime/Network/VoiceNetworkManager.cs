@@ -60,7 +60,7 @@ namespace Client.Network
         public int MinBitrate = 12000;
         public int MaxBitrate = 24000;
         [Tooltip("Skip encoding/sending silence frames below VadThreshold")]
-        public bool EnableVad = false;
+        public bool EnableVad = true;
         public float VadThreshold = 0.004f;
         public float VadHangoverMs = 450f;
 

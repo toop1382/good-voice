@@ -106,7 +106,7 @@ class _VoiceRoomPageState extends State<VoiceRoomPage> {
   DiagnosticsSnapshot? _diag;
   bool _muted = false;
   bool _echoSelf = false;
-  bool _vad = false;
+  bool _vad = true;
 
   @override
   void initState() {
@@ -228,7 +228,7 @@ Factory function exported by `package:goodvoice_flutter/goodvoice_flutter.dart`:
 | `channels` | `int` | `1` | `1` (Mono) or `2` (Stereo). |
 | `frameSizeInSamples` | `int` | `960` | Samples per Opus frame (`960` = 20 ms at 48 kHz; `480` = 10 ms). |
 | `enableAdaptiveBitrate` | `bool` | `true` | Dynamically adjusts Opus bitrate based on RTT and packet loss. |
-| `enableVad` | `bool` | `false` | Enables adaptive VAD with pre-roll ring buffer and hangover. |
+| `enableVad` | `bool` | `true` | Enables adaptive VAD with pre-roll ring buffer and hangover. |
 | `vadThreshold` | `double` | `0.004` | Minimum RMS floor for VAD speech detection. |
 | `vadHangoverMs` | `double` | `450.0` | Hangover duration (ms) after speech stops. |
 | `echoSelf` | `bool` | `false` | Routes your own voice back from the server for loopback testing. |

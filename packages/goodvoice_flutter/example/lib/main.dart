@@ -20,7 +20,7 @@ class _VoiceTestPageState extends State<VoiceTestPage> {
   VoiceConnectionState _state = VoiceConnectionState.disconnected;
   DiagnosticsSnapshot _diag = const DiagnosticsSnapshot();
   bool _muted = false;
-  bool _vad = false;
+  bool _vad = true;
   bool _echoSelf = false;
   StreamSubscription<dynamic>? _stateSub;
   StreamSubscription<dynamic>? _diagSub;
