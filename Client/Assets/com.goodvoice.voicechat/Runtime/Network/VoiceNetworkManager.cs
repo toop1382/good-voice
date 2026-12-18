@@ -55,16 +55,16 @@ namespace Client.Network
         public string MicrophoneDevice = "";
         [Range(0.5f, 6f)]
         [Tooltip("Software microphone gain applied before encoding (with soft-clipping)")]
-        public float MicGain = 2.0f;
+        public float MicGain = 1.25f;
         [Range(0.5f, 6f)]
         [Tooltip("Software playback gain applied after decoding (with soft-clipping)")]
-        public float PlaybackGain = 2.5f;
+        public float PlaybackGain = 1.6f;
 
         [Header("Weak-Network Optimization")]
         [Tooltip("Automatically adapt Opus bitrate between MinBitrate and MaxBitrate based on packet loss, jitter, and RTT")]
         public bool EnableAdaptiveBitrate = true;
-        public int MinBitrate = 12000;
-        public int MaxBitrate = 24000;
+        public int MinBitrate = 20000;
+        public int MaxBitrate = 48000;
         [Tooltip("Skip encoding/sending silence frames below VadThreshold")]
         public bool EnableVad = true;
         public float VadThreshold = 0.004f;
@@ -327,7 +327,7 @@ namespace Client.Network
             _encoder = new OpusEncoder(
                 SampleRate, (NumChannels)Channels, OpusApplication.VoIP);
             _encoder.Bitrate    = MaxBitrate;
-            _encoder.Complexity = 5;
+            _encoder.Complexity = 8;
             _encoder.Signal     = OpusSignal.Voice;
 
             _playback = new AudioPlaybackManager((int)SampleRate, Channels, FrameSizeInSamples, transform);
@@ -583,7 +583,15 @@ namespace Client.Network
             for (int i = 0; i < limit; i++)
             {
                 float v = pcm[i] * gain;
-                pcm[i] = Math.Abs(v) > 0.7f ? (float)Math.Tanh(v) : v;
+                float av = Math.Abs(v);
+                if (av > 0.85f)
+                {
+                    pcm[i] = Math.Sign(v) * (0.85f + 0.15f * (float)Math.Tanh((av - 0.85f) / 0.15f));
+                }
+                else
+                {
+                    pcm[i] = v;
+                }
             }
         }
 
