@@ -168,19 +168,6 @@ namespace Client.Network
 
         private void Update()
         {
-            // If connected but audio pipeline is not initialized yet, setup now (avoid per-frame retry when Android mic permission is denied)
-            if ((CurrentState == State.Connected || CurrentState == State.InRoom) && _recorder == null)
-            {
-#if UNITY_ANDROID
-                if (_playback == null || UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Microphone))
-                {
-                    SetupAudioPipeline();
-                }
-#else
-                SetupAudioPipeline();
-#endif
-            }
-
             // Tick diagnostics once per second to compute bandwidth and adapt bitrate
             _diagTickTimer += Time.deltaTime;
             if (_diagTickTimer >= 1f)
@@ -199,6 +186,14 @@ namespace Client.Network
 
             CheckClientTimeouts();
             CheckConnectionHealth();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus && (CurrentState == State.Connected || CurrentState == State.InRoom) && _recorder == null)
+            {
+                SetupAudioPipeline();
+            }
         }
 
         public async Task ConnectAndJoinAsync()
