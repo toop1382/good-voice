@@ -2,9 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using UnityEngine;
 using Action = System.Action;
-#if UNITY_ANDROID
-using Permission = UnityEngine.Android.Permission;
-#endif
 
 namespace Client
 {
@@ -20,12 +17,6 @@ namespace Client
 
         private void Awake()
         {
-#if UNITY_ANDROID
-            if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
-            {
-                Permission.RequestUserPermission(Permission.Microphone);
-            }
-#endif
             if (_instance == null)
             {
                 _instance = this;

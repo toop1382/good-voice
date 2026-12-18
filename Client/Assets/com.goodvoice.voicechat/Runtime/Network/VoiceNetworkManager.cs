@@ -130,6 +130,7 @@ namespace Client.Network
         private float _heartbeatTimer;
         private float _diagTickTimer;
         private bool _isDestroyed;
+        private bool _micPermissionWarned;
 
         private readonly object _audioLock = new object();
 
@@ -167,10 +168,17 @@ namespace Client.Network
 
         private void Update()
         {
-            // If connected but audio pipeline is not initialized yet (e.g. waiting for Android permission), setup now
+            // If connected but audio pipeline is not initialized yet, setup now (avoid per-frame retry when Android mic permission is denied)
             if ((CurrentState == State.Connected || CurrentState == State.InRoom) && _recorder == null)
             {
+#if UNITY_ANDROID
+                if (_playback == null || UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Microphone))
+                {
+                    SetupAudioPipeline();
+                }
+#else
                 SetupAudioPipeline();
+#endif
             }
 
             // Tick diagnostics once per second to compute bandwidth and adapt bitrate
@@ -314,12 +322,22 @@ namespace Client.Network
         // ── Audio pipeline ────────────────────────────────────────────────
         private void SetupAudioPipeline()
         {
+            if (_playback == null)
+            {
+                _playback = new AudioPlaybackManager((int)SampleRate, Channels, FrameSizeInSamples, transform);
+                EnsureAndroidSpeakerphone();
+            }
+
             if (_recorder != null) return; // Already initialized
 
 #if UNITY_ANDROID
             if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Microphone))
             {
-                Debug.LogWarning("[VoiceNetworkManager] Microphone permission not authorized yet. Setup postponed.");
+                if (!_micPermissionWarned)
+                {
+                    _micPermissionWarned = true;
+                    Debug.LogWarning("[VoiceNetworkManager] Microphone permission not authorized; running in listen-only mode.");
+                }
                 return;
             }
 #endif
@@ -330,7 +348,6 @@ namespace Client.Network
             _encoder.Complexity = 8;
             _encoder.Signal     = OpusSignal.Voice;
 
-            _playback = new AudioPlaybackManager((int)SampleRate, Channels, FrameSizeInSamples, transform);
             _vad = new VoiceActivityDetector(FrameSizeInSamples * Channels, VadThreshold, VadHangoverMs);
 
             _recorder = AudioRecorderFactory.Create(
@@ -346,12 +363,9 @@ namespace Client.Network
                 _recorder = null;
                 _encoder?.Dispose();
                 _encoder = null;
-                _playback?.Dispose();
-                _playback = null;
                 return;
             }
 
-            EnsureAndroidSpeakerphone();
             Debug.Log($"[VoiceNetworkManager] Audio pipeline ready (protocol={Protocol}).");
         }
 
