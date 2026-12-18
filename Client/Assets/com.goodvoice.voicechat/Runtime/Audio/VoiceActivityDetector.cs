@@ -115,18 +115,17 @@ namespace Client.Audio
                 return;
             }
 
-            // 3. Continuously track ambient noise floor (even if steady fan/hiss is above initial floor)
+            // 3. Continuously track ambient noise floor only during silence (never drift upward during speech)
             if (rms < _noiseFloor)
             {
                 _noiseFloor = _noiseFloor * 0.85f + rms * 0.15f; // fast decay down
             }
-            else if (!IsSpeaking || rms < _noiseFloor * 4.0f)
+            else if (!IsSpeaking)
             {
-                float rate = IsSpeaking ? 0.015f : 0.01f; // steady hiss slowly adapts upward
-                _noiseFloor = _noiseFloor * (1f - rate) + rms * rate;
+                _noiseFloor = _noiseFloor * 0.99f + rms * 0.01f; // steady hiss slowly adapts upward
             }
             if (_noiseFloor < 0.0005f) _noiseFloor = 0.0005f;
-            else if (_noiseFloor > 0.08f) _noiseFloor = 0.08f;
+            else if (_noiseFloor > 0.04f) _noiseFloor = 0.04f;
 
             // 4. Clean RMS hysteresis
             float openThresh = Math.Max(MinThreshold, _noiseFloor * 2.2f + 0.002f);

@@ -525,8 +525,6 @@ namespace Client.Network
             {
                 if (_isMuted || CurrentState != State.InRoom || _encoder == null || _transport == null) return;
 
-                ApplyGainWithSoftClip(pcm, pcm.Length, MicGain);
-
                 if (EnableVad && _vad != null)
                 {
                     _vad.MinThreshold = VadThreshold;
@@ -550,10 +548,24 @@ namespace Client.Network
             }
         }
 
+        private float[] _gainScratch;
+
         private void EncodeAndSendFrame(float[] pcm)
         {
+            float[] encodeInput = pcm;
+            if (Math.Abs(MicGain - 1f) >= 0.001f && pcm != null && pcm.Length > 0)
+            {
+                if (_gainScratch == null || _gainScratch.Length < pcm.Length)
+                {
+                    _gainScratch = new float[pcm.Length];
+                }
+                Array.Copy(pcm, 0, _gainScratch, 0, pcm.Length);
+                ApplyGainWithSoftClip(_gainScratch, pcm.Length, MicGain);
+                encodeInput = _gainScratch;
+            }
+
             long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            int encodedLen = _encoder.Encode(pcm, _encodeOutputBuf);
+            int encodedLen = _encoder.Encode(encodeInput, _encodeOutputBuf);
             double encodeMs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
             if (encodedLen > 0)

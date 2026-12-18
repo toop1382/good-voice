@@ -176,9 +176,14 @@ namespace Client.Audio
                         }
                         else if (samplesCount > 0)
                         {
-                            for (int i = 0; i < samplesCount; i++)
+                            int copyCount = Math.Min(samplesCount, _readBuffer.Length);
+                            for (int i = 0; i < copyCount; i++)
                             {
                                 _readBuffer[i] = _directFloatBuffer[i];
+                            }
+                            if (copyCount < _readBuffer.Length)
+                            {
+                                Array.Clear(_readBuffer, copyCount, _readBuffer.Length - copyCount);
                             }
                         }
                         OnAudioFrameCaptured?.Invoke(_readBuffer);

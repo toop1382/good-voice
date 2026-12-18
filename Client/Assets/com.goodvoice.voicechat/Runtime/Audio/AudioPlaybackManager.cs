@@ -134,8 +134,8 @@ namespace Client.Audio
             _audioParent        = audioParent;
 
             _frameMs = frameSizeInSamples * 1000f / sampleRate;
-            _minTargetDelayFrames     = Math.Max(2, (int)Math.Ceiling(30f / _frameMs));
-            _initialTargetDelayFrames = Math.Max(3, (int)Math.Ceiling(40f / _frameMs));
+            _minTargetDelayFrames     = Math.Max(2, (int)Math.Ceiling(40f / _frameMs));
+            _initialTargetDelayFrames = Math.Max(3, (int)Math.Ceiling(60f / _frameMs));
             _maxTargetDelayFrames     = Math.Max(_initialTargetDelayFrames,
                 Math.Min(_clipFrames / (4 * _frameSizeInSamples), (int)Math.Ceiling(400f / _frameMs)));
             _starvationStepFrames     = Math.Max(2, (int)Math.Ceiling(30f / _frameMs));
@@ -353,7 +353,7 @@ namespace Client.Audio
                         // Only treat as network jitter if packets were still arriving recently;
                         // otherwise the sender simply paused via VAD/DTX.
                         long silenceGapMs = now - s.LastActivityTimeMs;
-                        if (silenceGapMs < (long)Math.Max(120f, _frameMs * 5f))
+                        if (silenceGapMs < (long)Math.Max(300f, _frameMs * 12f))
                         {
                             s.TargetDelayFrames = Math.Min(s.TargetDelayFrames + _starvationStepFrames, _maxTargetDelayFrames);
                             s.LastStarvationTimeMs = now;

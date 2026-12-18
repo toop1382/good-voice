@@ -97,8 +97,8 @@ public class AndroidVoiceRecorder {
             return false;
         }
 
-        // Use at least 4x the min buffer for safety, but keep it small for low latency
-        int bufferSize = Math.max(minBufSize * 2, frameSizeInSamples * channels * 2 * 4);
+        // Use at least 4x the min buffer to prevent AudioRecord overruns on slower/throttled devices
+        int bufferSize = Math.max(minBufSize * 4, frameSizeInSamples * channels * 2 * 8);
 
         // Try VOICE_COMMUNICATION source first (standard for VoIP with hardware AEC/NS/AGC)
         boolean success = tryInitializeAndStart(MediaRecorder.AudioSource.VOICE_COMMUNICATION, bufferSize);
